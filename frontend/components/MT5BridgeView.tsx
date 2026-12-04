@@ -669,6 +669,23 @@ export default function MT5BridgeView({
                 </div>
               </div>
 
+              {proposal.sizing && (
+                <div className="bg-dark-900/90 border border-dark-750 rounded-lg px-3 py-2 text-[11px] font-mono text-gray-300 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    Balance: <strong className="text-white">${proposal.sizing.balance?.toLocaleString()}</strong>
+                  </span>
+                  <span>
+                    Conf Scale: <strong className="text-blue-300">{proposal.sizing.confidence_multiplier}x</strong>
+                  </span>
+                  <span>
+                    Risk: <strong className="text-amber-300">${proposal.sizing.risk_usd?.toFixed(2)} ({proposal.sizing.effective_risk_pct}%)</strong>
+                  </span>
+                  <span>
+                    Auto Lot: <strong className="text-emerald-400">{proposal.sizing.lot_size} lots</strong>
+                  </span>
+                </div>
+              )}
+
               <p className="text-gray-300 text-[11px] leading-relaxed">{proposal.reason}</p>
             </div>
           )}

@@ -241,26 +241,98 @@ class MT5Bridge:
             },
         }
 
-    def calculate_safe_lot_size(self, stop_loss_distance: float) -> float:
-        """Compute risk-guarded lot size from account balance and SL distance."""
+    def calculate_safe_lot_size(
+        self,
+        stop_loss_distance: float,
+        confidence: float = 0.75,
+        direction: str = "BUY",
+    ) -> float:
+        """Compute balance-aware, confidence-weighted, margin-checked lot size."""
+        details = self.calculate_position_sizing_details(
+            stop_loss_distance=stop_loss_distance,
+            confidence=confidence,
+            direction=direction,
+        )
+        return float(details["lot_size"])
+
+    def calculate_position_sizing_details(
+        self,
+        stop_loss_distance: float,
+        confidence: float = 0.75,
+        direction: str = "BUY",
+    ) -> Dict[str, Any]:
+        """Calculate dynamic lot size from live balance/equity, confidence, SL distance, and free margin."""
         if not MT5_PACKAGE_AVAILABLE or not self._connected or not self._symbol:
-            return 0.01
+            return {
+                "lot_size": 0.01,
+                "balance": 0.0,
+                "equity": 0.0,
+                "free_margin": 0.0,
+                "confidence": round(confidence, 2),
+                "confidence_multiplier": 1.0,
+                "effective_risk_pct": self.risk_config.max_risk_pct,
+                "risk_usd": 0.0,
+                "sl_distance_usd": round(stop_loss_distance, 2),
+            }
 
         acct = mt5.account_info()
         sym = mt5.symbol_info(self._symbol)
+        tick = mt5.symbol_info_tick(self._symbol)
         if not acct or not sym or stop_loss_distance <= 0:
-            return 0.01
+            return {
+                "lot_size": 0.01,
+                "balance": float(acct.balance) if acct else 0.0,
+                "equity": float(acct.equity) if acct else 0.0,
+                "free_margin": float(acct.margin_free) if acct else 0.0,
+                "confidence": round(confidence, 2),
+                "confidence_multiplier": 1.0,
+                "effective_risk_pct": self.risk_config.max_risk_pct,
+                "risk_usd": 0.0,
+                "sl_distance_usd": round(stop_loss_distance, 2),
+            }
 
-        risk_usd = acct.balance * (self.risk_config.max_risk_pct / 100.0)
-        # For XAUUSD, 1.00 lot = 100 oz -> $100 per $1.00 move
+        # 1. Confidence scaling: 65% -> 0.50x, 75% -> 0.67x, 85%+ -> 1.00x
+        conf_scale = round(min(1.0, max(0.50, (confidence - 0.55) / 0.30)), 2)
+
+        # 2. Balance/Equity protection (uses lower of balance or equity during drawdown)
+        capital_base = min(float(acct.balance), float(acct.equity))
+        effective_risk_pct = round(self.risk_config.max_risk_pct * conf_scale, 2)
+        target_risk_usd = round(capital_base * (effective_risk_pct / 100.0), 2)
+
         contract_size = sym.trade_contract_size or 100.0
-        raw_lots = risk_usd / (stop_loss_distance * contract_size)
-        clamped = min(raw_lots, self.risk_config.max_lot_size, sym.volume_max)
-        clamped = max(clamped, sym.volume_min)
+        raw_lots = target_risk_usd / (stop_loss_distance * contract_size)
 
         step = sym.volume_step or 0.01
-        rounded = round(round(clamped / step) * step, 2)
-        return max(sym.volume_min, min(rounded, self.risk_config.max_lot_size))
+        clamped = min(raw_lots, self.risk_config.max_lot_size, sym.volume_max)
+        clamped = max(clamped, sym.volume_min)
+        lots = round(round(clamped / step) * step, 2)
+        lots = max(sym.volume_min, min(lots, self.risk_config.max_lot_size))
+
+        # 3. Free Margin Safety Check (never exceed 80% of free margin)
+        if tick:
+            order_type = mt5.ORDER_TYPE_BUY if direction.upper() == "BUY" else mt5.ORDER_TYPE_SELL
+            price = tick.ask if direction.upper() == "BUY" else tick.bid
+            max_margin = float(acct.margin_free) * 0.80
+            while lots > sym.volume_min:
+                req_margin = mt5.order_calc_margin(order_type, self._symbol, lots, price)
+                if req_margin is None or req_margin <= max_margin:
+                    break
+                lots = round(max(sym.volume_min, lots - step), 2)
+
+        actual_risk_usd = round(lots * stop_loss_distance * contract_size, 2)
+        actual_risk_pct = round((actual_risk_usd / capital_base) * 100.0, 2) if capital_base > 0 else 0.0
+
+        return {
+            "lot_size": lots,
+            "balance": round(float(acct.balance), 2),
+            "equity": round(float(acct.equity), 2),
+            "free_margin": round(float(acct.margin_free), 2),
+            "confidence": round(confidence, 2),
+            "confidence_multiplier": conf_scale,
+            "effective_risk_pct": actual_risk_pct,
+            "risk_usd": actual_risk_usd,
+            "sl_distance_usd": round(stop_loss_distance, 2),
+        }
 
     def execute_market_order(
         self,

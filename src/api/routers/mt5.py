@@ -558,7 +558,26 @@ RECENT CANDLES (oldest to newest):
     reason = str(proposal.get("reason") or "")
 
     sl_dist = abs(mid_price - sl) if sl > 0 else 5.0
-    suggested_lots = bridge.calculate_safe_lot_size(sl_dist) if mt5_state.get("connected") else 0.01
+    sizing = (
+        bridge.calculate_position_sizing_details(
+            stop_loss_distance=sl_dist,
+            confidence=confidence,
+            direction=action,
+        )
+        if mt5_state.get("connected")
+        else {
+            "lot_size": 0.01,
+            "balance": float(acct.get("balance") or 0.0),
+            "equity": float(acct.get("equity") or 0.0),
+            "free_margin": float(acct.get("margin_free") or 0.0),
+            "confidence": round(confidence, 2),
+            "confidence_multiplier": round(min(1.0, max(0.50, (confidence - 0.55) / 0.30)), 2),
+            "effective_risk_pct": bridge.risk_config.max_risk_pct,
+            "risk_usd": round(0.01 * sl_dist * 100.0, 2),
+            "sl_distance_usd": round(sl_dist, 2),
+        }
+    )
+    suggested_lots = float(sizing["lot_size"])
 
     execution_result = None
     if req.auto_execute:
@@ -592,6 +611,7 @@ RECENT CANDLES (oldest to newest):
             "stop_loss": round(sl, 2),
             "take_profit": round(tp, 2),
             "suggested_lots": suggested_lots,
+            "sizing": sizing,
             "reason": reason,
         },
         "execution": execution_result,
