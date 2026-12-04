@@ -10,7 +10,7 @@ import MetaTrader5 as mt5
 
 def run_worker(payload: Dict[str, Any]) -> Dict[str, Any]:
     task = payload.get("task", "execute")
-    init_kwargs: Dict[str, Any] = {}
+    init_kwargs: Dict[str, Any] = {"timeout": 5000}
     if payload.get("terminal_path"):
         init_kwargs["path"] = payload["terminal_path"]
     if payload.get("login"):
@@ -23,7 +23,7 @@ def run_worker(payload: Dict[str, Any]) -> Dict[str, Any]:
     if payload.get("terminal_path"):
         # Attach by path first without login/password/server so MT5 does not
         # trigger a re-login that resets Algo Trading (trade_allowed) to False.
-        ok = mt5.initialize(path=payload["terminal_path"])
+        ok = mt5.initialize(path=payload["terminal_path"], timeout=5000)
         if ok and payload.get("login"):
             acct = mt5.account_info()
             if acct is None or int(acct.login) != int(payload["login"]):
