@@ -1,20 +1,18 @@
-"""AI Chat and Chart Analysis Router supporting DeepSeek, OpenAI (ChatGPT), Anthropic (Claude), and Google Gemini."""
+"""Google Gemini AI Chat & Real-Time Chart Analysis Router."""
 
-import json
 import os
 import re
-import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 import httpx
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 
 from src.core.config import settings
 from src.core.logger import get_logger
 
 logger = get_logger("api.chat")
-router = APIRouter(prefix="/api/llm", tags=["LLM Chat & Chart Copilot"])
+router = APIRouter(prefix="/api/llm", tags=["Google Gemini AI Copilot"])
 
 
 # ============================================================================
@@ -54,13 +52,13 @@ class ChartContext(BaseModel):
 class ChatRequest(BaseModel):
     messages: List[ChatMessage]
     provider: str = Field(
-        default="deepseek",
-        description="LLM Provider: 'deepseek', 'openai', 'anthropic', 'gemini', or 'local'",
+        default="gemini",
+        description="AI Provider: 'gemini' or 'local'",
     )
-    model: str = Field(default="deepseek-reasoner", description="Model identifier")
+    model: str = Field(default="gemini-2.5-flash", description="Google Gemini model identifier")
     api_key: Optional[str] = Field(
         default=None,
-        description="Optional API key. If omitted, server will look up env variables or use local quant engine.",
+        description="Optional Google Gemini API key. If omitted, server checks GEMINI_API_KEY env/.env.",
     )
     chart_context: Optional[ChartContext] = None
     temperature: Optional[float] = Field(default=0.4, ge=0.0, le=2.0)
@@ -89,139 +87,79 @@ class ModelCatalogItem(BaseModel):
     is_default: bool = False
 
 
+class VerifyGeminiKeyRequest(BaseModel):
+    api_key: str = Field(..., min_length=10, description="Google Gemini API key to verify")
+
+
+class VerifyGeminiKeyResponse(BaseModel):
+    valid: bool
+    message: str
+    available_models: List[str] = []
+
+
 # ============================================================================
-# Model Catalog
+# Google Gemini Model Catalog
 # ============================================================================
 
 AVAILABLE_MODELS: List[ModelCatalogItem] = [
-    # DeepSeek
     ModelCatalogItem(
-        id="deepseek-reasoner",
-        name="DeepSeek R1 (Reasoner)",
-        provider="deepseek",
-        provider_name="DeepSeek",
-        description="Flagship open reasoning model. Generates full internal chain-of-thought, mathematical risk modeling, and precise trade structure.",
-        strengths=["Step-by-step thinking", "SMC & Order Block math", "Asymmetric R:R optimization"],
+        id="gemini-2.5-flash",
+        name="Gemini 2.5 Flash",
+        provider="gemini",
+        provider_name="Google Gemini",
+        description="Google's fast, high-intelligence model with built-in thinking and generous free tier.",
+        strengths=["Free tier on Google AI Studio", "Fast low-latency analysis", "1M context window"],
         has_reasoning=True,
-        context_window="64k tokens",
-        pricing="Ultra-Low Cost (~$0.55 / 1M tokens)",
+        context_window="1M tokens",
+        pricing="Free Tier / Low Cost",
         is_default=True,
     ),
     ModelCatalogItem(
-        id="deepseek-chat",
-        name="DeepSeek V3 (Chat)",
-        provider="deepseek",
-        provider_name="DeepSeek",
-        description="Ultra-fast, high-intelligence model for rapid chart summaries and conversational Q&A.",
-        strengths=["Sub-second latency", "Concise summaries", "Low cost"],
-        has_reasoning=False,
-        context_window="64k tokens",
-        pricing="Ultra-Low Cost (~$0.14 / 1M tokens)",
-    ),
-    # OpenAI (ChatGPT)
-    ModelCatalogItem(
-        id="gpt-4o",
-        name="ChatGPT (GPT-4o)",
-        provider="openai",
-        provider_name="OpenAI",
-        description="OpenAI's flagship multimodal model. High precision analysis, institutional language, and rigorous structural evaluation.",
-        strengths=["Multimodal analysis", "Institutional prose", "Macroeconomic correlation"],
-        has_reasoning=False,
-        context_window="128k tokens",
-        pricing="Standard API (~$2.50 / 1M tokens)",
-    ),
-    ModelCatalogItem(
-        id="gpt-4o-mini",
-        name="ChatGPT (GPT-4o Mini)",
-        provider="openai",
-        provider_name="OpenAI",
-        description="Fast, economical OpenAI model for quick chart checks and position sizing math.",
-        strengths=["Low latency", "Reliable formatting", "Affordable"],
-        has_reasoning=False,
-        context_window="128k tokens",
-        pricing="Economical (~$0.15 / 1M tokens)",
-    ),
-    ModelCatalogItem(
-        id="o3-mini",
-        name="OpenAI o3-mini",
-        provider="openai",
-        provider_name="OpenAI",
-        description="OpenAI's dedicated STEM and quantitative reasoning model with deliberate chain-of-thought.",
-        strengths=["Quantitative logic", "Statistical edge testing", "Deep reasoning"],
+        id="gemini-2.5-pro",
+        name="Gemini 2.5 Pro",
+        provider="gemini",
+        provider_name="Google Gemini",
+        description="Google's flagship reasoning model for deep market structure analysis and multi-timeframe confluence.",
+        strengths=["Deep reasoning", "Complex SMC analysis", "1M context window"],
         has_reasoning=True,
-        context_window="128k tokens",
-        pricing="Standard Reasoning (~$1.10 / 1M tokens)",
-    ),
-    # Anthropic (Claude)
-    ModelCatalogItem(
-        id="claude-3-5-sonnet-20241022",
-        name="Claude 3.5 Sonnet",
-        provider="anthropic",
-        provider_name="Anthropic",
-        description="Industry gold standard for code, technical analysis, nuance, and clean financial breakdown.",
-        strengths=["Flawless technical precision", "Clean Markdown tables", "Nuanced SMC analysis"],
-        has_reasoning=False,
-        context_window="200k tokens",
-        pricing="Standard API (~$3.00 / 1M tokens)",
-    ),
-    ModelCatalogItem(
-        id="claude-3-5-haiku-20241022",
-        name="Claude 3.5 Haiku",
-        provider="anthropic",
-        provider_name="Anthropic",
-        description="Blazing fast Claude model for real-time tick alerts and quick level explanations.",
-        strengths=["Rapid response", "High accuracy", "Clean formatting"],
-        has_reasoning=False,
-        context_window="200k tokens",
-        pricing="Economical (~$0.80 / 1M tokens)",
-    ),
-    # Google Gemini
-    ModelCatalogItem(
-        id="gemini-1.5-flash",
-        name="Gemini 1.5 Flash",
-        provider="gemini",
-        provider_name="Google Gemini",
-        description="Google's ultra-fast multimodal model with massive 1M token window and free tier support.",
-        strengths=["Free tier on Google AI Studio", "1M Context", "Fast responses"],
-        has_reasoning=False,
         context_window="1M tokens",
-        pricing="Free Tier / Low API cost",
-    ),
-    ModelCatalogItem(
-        id="gemini-1.5-pro",
-        name="Gemini 1.5 Pro",
-        provider="gemini",
-        provider_name="Google Gemini",
-        description="Google's flagship foundation model. Outstanding multi-document reasoning and long-term pattern recognition.",
-        strengths=["2M Context Window", "Multimodal depth", "Comprehensive reports"],
-        has_reasoning=False,
-        context_window="2M tokens",
-        pricing="Standard API (~$1.25 / 1M tokens)",
+        pricing="Standard Gemini API",
     ),
     ModelCatalogItem(
         id="gemini-2.0-flash",
-        name="Gemini 2.0 Flash (Experimental)",
+        name="Gemini 2.0 Flash",
         provider="gemini",
         provider_name="Google Gemini",
-        description="Google's next-generation multimodal model with real-time streaming and tool mastery.",
-        strengths=["Next-gen speed", "Multimodal intelligence", "Advanced agent capabilities"],
+        description="High-speed multimodal Gemini model for rapid chart checks and Q&A.",
+        strengths=["Ultra-fast response", "Free tier supported", "1M context window"],
         has_reasoning=False,
         context_window="1M tokens",
-        pricing="Free / Experimental",
+        pricing="Free Tier / Low Cost",
     ),
-    # Built-in Institutional Model E Engine (Zero API Key required)
     ModelCatalogItem(
         id="local-model-e",
-        name="Institutional Model E Copilot (Built-in)",
+        name="Local Model E Quant Engine (Offline)",
         provider="local",
         provider_name="Local Engine",
-        description="Runs directly against your platform's local DuckDB + SMC + Quantitative Stacking engine. Works immediately offline without requiring an API key.",
-        strengths=["No API key required", "Zero network cost", "Direct access to local model features"],
+        description="Built-in quantitative SMC & ensemble engine. Works offline without a Gemini API key.",
+        strengths=["No API key required", "100% Free / Offline", "Direct local chart levels"],
         has_reasoning=True,
         context_window="N/A (Native)",
         pricing="100% Free / Built-in",
     ),
 ]
+
+
+def _resolve_gemini_api_key(request_key: Optional[str] = None) -> str:
+    """Resolve Google Gemini API key from request, settings (.env), or process environment."""
+    if request_key and request_key.strip():
+        return request_key.strip()
+    return (
+        settings.GEMINI_API_KEY
+        or settings.GOOGLE_API_KEY
+        or os.getenv("GEMINI_API_KEY", "")
+        or os.getenv("GOOGLE_API_KEY", "")
+    ).strip()
 
 
 # ============================================================================
@@ -230,22 +168,66 @@ AVAILABLE_MODELS: List[ModelCatalogItem] = [
 
 @router.get("/models", response_model=List[ModelCatalogItem])
 def list_available_chat_models() -> List[ModelCatalogItem]:
-    """List all supported LLM providers and models (DeepSeek, ChatGPT, Claude, Gemini, and Local Model E)."""
+    """List supported Google Gemini models and the built-in Local Model E engine."""
     return AVAILABLE_MODELS
 
 
 @router.get("/status")
 def get_provider_status() -> Dict[str, Any]:
-    """Check which API keys are detected in the server environment."""
+    """Check whether a Google Gemini API key is configured on the server."""
+    has_gemini = bool(_resolve_gemini_api_key())
     return {
-        "deepseek": bool(os.getenv("DEEPSEEK_API_KEY")),
-        "openai": bool(os.getenv("OPENAI_API_KEY")),
-        "anthropic": bool(os.getenv("ANTHROPIC_API_KEY")),
-        "gemini": bool(os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")),
+        "gemini": has_gemini,
         "local": True,
-        "default_provider": "deepseek",
-        "default_model": "deepseek-reasoner",
+        "default_provider": "gemini",
+        "default_model": "gemini-2.5-flash",
     }
+
+
+@router.post("/verify-gemini", response_model=VerifyGeminiKeyResponse)
+async def verify_gemini_api_key(payload: VerifyGeminiKeyRequest) -> VerifyGeminiKeyResponse:
+    """Verify a Google Gemini API key directly against Google's generativelanguage API."""
+    api_key = payload.api_key.strip()
+    url = f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}"
+
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            res = await client.get(url)
+
+        if res.status_code != 200:
+            err_msg = "Invalid Google Gemini API key."
+            try:
+                err_json = res.json()
+                err_msg = err_json.get("error", {}).get("message", err_msg)
+            except Exception:
+                pass
+            return VerifyGeminiKeyResponse(
+                valid=False,
+                message=f"Verification failed ({res.status_code}): {err_msg}",
+                available_models=[],
+            )
+
+        data = res.json()
+        models_raw = data.get("models", [])
+        usable = []
+        for m in models_raw:
+            methods = m.get("supportedGenerationMethods", [])
+            name = m.get("name", "").replace("models/", "")
+            if "generateContent" in methods and "gemini" in name.lower():
+                usable.append(name)
+
+        return VerifyGeminiKeyResponse(
+            valid=True,
+            message=f"Google Gemini API key verified! {len(usable)} Gemini models available.",
+            available_models=usable[:20],
+        )
+    except Exception as e:
+        logger.warning(f"Gemini key verification error: {e}")
+        return VerifyGeminiKeyResponse(
+            valid=False,
+            message=f"Could not reach Google Gemini API: {str(e)}",
+            available_models=[],
+        )
 
 
 def format_chart_context_prompt(ctx: Optional[ChartContext]) -> str:
@@ -290,7 +272,9 @@ def format_chart_context_prompt(ctx: Optional[ChartContext]) -> str:
     if ctx.take_profit_2:
         lines.append(f"• Extended Take Profit (TP2): ${ctx.take_profit_2:.2f} (+2.4R)")
 
-    lines.append(f"• Macro Calendar News Guard: {'CLEAR (Safe to trade)' if ctx.macro_news_safe else 'BLACKOUT ACTIVE (High impact USD news)'}")
+    lines.append(
+        f"• Macro Calendar News Guard: {'CLEAR (Safe to trade)' if ctx.macro_news_safe else 'BLACKOUT ACTIVE (High impact USD news)'}"
+    )
 
     if ctx.recent_candles and len(ctx.recent_candles) > 0:
         lines.append("\nRecent 5 Completed Candles (Oldest to Newest):")
@@ -304,166 +288,17 @@ def format_chart_context_prompt(ctx: Optional[ChartContext]) -> str:
 
     lines.append("==================================================================")
     lines.append(
-        "ROLE & INSTRUCTIONS: You are an elite institutional quantitative gold trader and Smart Money Concepts (SMC) analyst. "
-        "Use the live market snapshot above to answer the user's inquiry with precision. Provide actionable analysis, "
-        "clear price structure references, and strict risk-reward management rules. Format using clean Markdown with bullet points and bold levels."
+        "ROLE & INSTRUCTIONS: You are an elite institutional quantitative gold trader and Smart Money Concepts (SMC) analyst "
+        "powered by Google Gemini. Use the live market snapshot above when relevant to answer the user's inquiry with precision. "
+        "Provide actionable analysis, clear price structure references, and strict risk-reward management rules. "
+        "Format using clean Markdown with bullet points and bold levels."
     )
     return "\n".join(lines)
 
 
 # ============================================================================
-# Provider Callers (Async HTTPX)
+# Google Gemini REST API Caller
 # ============================================================================
-
-async def call_deepseek(
-    messages: List[ChatMessage],
-    model: str,
-    api_key: str,
-    temperature: float,
-    max_tokens: int,
-) -> ChatResponse:
-    """Execute chat completion via DeepSeek API (deepseek-chat or deepseek-reasoner)."""
-    url = "https://api.deepseek.com/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-    }
-    payload = {
-        "model": model,
-        "messages": [{"role": m.role, "content": m.content} for m in messages],
-        "temperature": temperature if "reasoner" not in model else 1.0,
-        "max_tokens": max_tokens,
-    }
-
-    async with httpx.AsyncClient(timeout=90.0) as client:
-        res = await client.post(url, headers=headers, json=payload)
-
-    if res.status_code != 200:
-        err_text = res.text
-        logger.error(f"DeepSeek API error {res.status_code}: {err_text}")
-        raise HTTPException(
-            status_code=res.status_code,
-            detail=f"DeepSeek API Error ({res.status_code}): {err_text}",
-        )
-
-    data = res.json()
-    choice = data.get("choices", [{}])[0].get("message", {})
-    content = choice.get("content", "")
-    reasoning = choice.get("reasoning_content")  # DeepSeek-R1 chain-of-thought!
-
-    return ChatResponse(
-        provider="deepseek",
-        model=model,
-        content=content,
-        reasoning_content=reasoning,
-        created_at=datetime.now(timezone.utc).isoformat(),
-    )
-
-
-async def call_openai(
-    messages: List[ChatMessage],
-    model: str,
-    api_key: str,
-    temperature: float,
-    max_tokens: int,
-) -> ChatResponse:
-    """Execute chat completion via OpenAI API (gpt-4o, gpt-4o-mini, o3-mini, etc.)."""
-    url = "https://api.openai.com/v1/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-    }
-    payload: Dict[str, Any] = {
-        "model": model,
-        "messages": [{"role": m.role, "content": m.content} for m in messages],
-    }
-    if not model.startswith("o"):
-        payload["temperature"] = temperature
-        payload["max_tokens"] = max_tokens
-
-    async with httpx.AsyncClient(timeout=90.0) as client:
-        res = await client.post(url, headers=headers, json=payload)
-
-    if res.status_code != 200:
-        err_text = res.text
-        logger.error(f"OpenAI API error {res.status_code}: {err_text}")
-        raise HTTPException(
-            status_code=res.status_code,
-            detail=f"OpenAI API Error ({res.status_code}): {err_text}",
-        )
-
-    data = res.json()
-    choice = data.get("choices", [{}])[0].get("message", {})
-    content = choice.get("content", "")
-
-    return ChatResponse(
-        provider="openai",
-        model=model,
-        content=content,
-        reasoning_content=None,
-        created_at=datetime.now(timezone.utc).isoformat(),
-    )
-
-
-async def call_anthropic(
-    messages: List[ChatMessage],
-    model: str,
-    api_key: str,
-    temperature: float,
-    max_tokens: int,
-) -> ChatResponse:
-    """Execute chat completion via Anthropic API (Claude 3.5 Sonnet / Haiku)."""
-    url = "https://api.anthropic.com/v1/messages"
-    headers = {
-        "x-api-key": api_key,
-        "anthropic-version": "2023-06-01",
-        "Content-Type": "application/json",
-    }
-
-    # Extract system messages for Anthropic API
-    system_text = ""
-    user_assistant_msgs = []
-    for m in messages:
-        if m.role == "system":
-            system_text += f"{m.content}\n"
-        else:
-            user_assistant_msgs.append({"role": m.role, "content": m.content})
-
-    if not user_assistant_msgs:
-        user_assistant_msgs = [{"role": "user", "content": "Please analyze current Gold (XAUUSD) market structure."}]
-
-    payload: Dict[str, Any] = {
-        "model": model,
-        "max_tokens": max_tokens,
-        "temperature": temperature,
-        "messages": user_assistant_msgs,
-    }
-    if system_text:
-        payload["system"] = system_text.strip()
-
-    async with httpx.AsyncClient(timeout=90.0) as client:
-        res = await client.post(url, headers=headers, json=payload)
-
-    if res.status_code != 200:
-        err_text = res.text
-        logger.error(f"Anthropic API error {res.status_code}: {err_text}")
-        raise HTTPException(
-            status_code=res.status_code,
-            detail=f"Anthropic API Error ({res.status_code}): {err_text}",
-        )
-
-    data = res.json()
-    content_blocks = data.get("content", [])
-    content = "".join([b.get("text", "") for b in content_blocks if b.get("type") == "text"])
-
-    return ChatResponse(
-        provider="anthropic",
-        model=model,
-        content=content,
-        reasoning_content=None,
-        created_at=datetime.now(timezone.utc).isoformat(),
-    )
-
 
 async def call_gemini(
     messages: List[ChatMessage],
@@ -472,20 +307,23 @@ async def call_gemini(
     temperature: float,
     max_tokens: int,
 ) -> ChatResponse:
-    """Execute chat completion via Google Gemini REST API."""
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+    """Execute chat completion via Google Gemini REST API (v1beta generateContent)."""
+    clean_model = model.replace("models/", "").strip()
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{clean_model}:generateContent?key={api_key}"
     headers = {"Content-Type": "application/json"}
 
-    # Format into Gemini contents structure
     gemini_contents = []
-    system_instruction = None
+    system_parts = []
 
     for m in messages:
         if m.role == "system":
-            system_instruction = {"parts": [{"text": m.content}]}
+            system_parts.append({"text": m.content})
         else:
             role = "user" if m.role == "user" else "model"
             gemini_contents.append({"role": role, "parts": [{"text": m.content}]})
+
+    if not gemini_contents:
+        gemini_contents = [{"role": "user", "parts": [{"text": "Analyze current Gold (XAUUSD) market structure."}]}]
 
     payload: Dict[str, Any] = {
         "contents": gemini_contents,
@@ -494,48 +332,67 @@ async def call_gemini(
             "maxOutputTokens": max_tokens,
         },
     }
-    if system_instruction:
-        payload["systemInstruction"] = system_instruction
+    if system_parts:
+        payload["systemInstruction"] = {"parts": system_parts}
 
     async with httpx.AsyncClient(timeout=90.0) as client:
         res = await client.post(url, headers=headers, json=payload)
 
     if res.status_code != 200:
-        err_text = res.text
-        logger.error(f"Gemini API error {res.status_code}: {err_text}")
+        err_detail = res.text
+        try:
+            err_json = res.json()
+            err_detail = err_json.get("error", {}).get("message", err_detail)
+        except Exception:
+            pass
+        logger.error(f"Google Gemini API error {res.status_code}: {err_detail}")
         raise HTTPException(
             status_code=res.status_code,
-            detail=f"Google Gemini API Error ({res.status_code}): {err_text}",
+            detail=f"Google Gemini API Error ({res.status_code}): {err_detail}",
         )
 
     data = res.json()
     candidates = data.get("candidates", [])
-    content = ""
+    content_pieces: List[str] = []
+    thought_pieces: List[str] = []
+
     if candidates:
         parts = candidates[0].get("content", {}).get("parts", [])
-        content = "".join([p.get("text", "") for p in parts])
+        for p in parts:
+            txt = p.get("text", "")
+            if not txt:
+                continue
+            if p.get("thought") is True:
+                thought_pieces.append(txt)
+            else:
+                content_pieces.append(txt)
+
+    content = "".join(content_pieces).strip()
+    reasoning = "".join(thought_pieces).strip() or None
+
+    if not content:
+        content = "Google Gemini returned an empty response. Please try rephrasing your prompt."
 
     return ChatResponse(
         provider="gemini",
-        model=model,
+        model=clean_model,
         content=content,
-        reasoning_content=None,
+        reasoning_content=reasoning,
         created_at=datetime.now(timezone.utc).isoformat(),
     )
 
 
 # ============================================================================
-# Dynamic Local Model E Intelligence (Zero API Key needed)
+# Local Model E Offline Fallback (Used only if no Gemini key or 'local' chosen)
 # ============================================================================
 
 def generate_local_model_e_analysis(
     messages: List[ChatMessage],
     ctx: Optional[ChartContext],
-    requested_provider: str = "local",
     requested_model: str = "local-model-e",
     is_fallback: bool = False,
 ) -> ChatResponse:
-    """Dynamically answer the user's specific inquiry using local quantitative models and real-time chart state."""
+    """Dynamically answer trading inquiries using local quantitative models when offline."""
     p = ctx.current_price if (ctx and ctx.current_price) else 3554.58
     direction = (ctx.direction if ctx and ctx.direction else "SELL").upper()
     conf = int(((ctx.confidence if ctx else None) or 0.62) * 100)
@@ -549,13 +406,12 @@ def generate_local_model_e_analysis(
     sl = (ctx.stop_loss if ctx else None) or 3569.09
     tp1 = (ctx.take_profit_1 if ctx else None) or 3558.49
     tp2 = (ctx.take_profit_2 if ctx else None) or 3552.70
-    validity = (ctx.setup_validity if ctx else None) or "INVALIDATED"
-    reason = (ctx.validity_reason if ctx else None) or "❌ INVALIDATED (Missed Move): Price hit TP1 ($3558.49) before entry fill."
+    validity = (ctx.setup_validity if ctx else None) or "VALID"
+    reason = (ctx.validity_reason if ctx else None) or "Structure intact and execution range active."
     tf = (ctx.timeframe if ctx else None) or "M5"
 
     risk_dist = abs(trigger - sl) if abs(trigger - sl) > 0 else 4.82
 
-    # Extract the user's actual question
     last_user_query = ""
     for m in reversed(messages):
         if m.role == "user":
@@ -564,68 +420,29 @@ def generate_local_model_e_analysis(
 
     q_lower = last_user_query.lower()
 
-    # 1. Greetings / Introduction / "Help" / "Who are you"
     if any(k in q_lower for k in ["hi", "hello", "hey", "who are you", "what can you do", "help"]):
         content = (
-            f"### 👋 Hello! I am your Institutional AI Copilot for Gold (XAUUSD)\n\n"
-            f"I am actively monitoring live market price action (**${p:.2f}** on **{tf}**).\n\n"
-            f"**Here are questions you can ask me right now:**\n"
-            f"- 📊 **\"Analyze the current chart structure\"** — for full SMC, order block, and FVG breakdown.\n"
-            f"- ❓ **\"Why is the current setup invalidated?\"** — to understand why the latest recommendation was canceled.\n"
-            f"- 🛡️ **\"Calculate lot size for a $5,000 balance\"** — for dynamic 1% risk position sizing.\n"
-            f"- 🎯 **\"What are the entry and stop loss levels?\"** — for stationary execution coordinates.\n"
-            f"- 🔍 **\"What is an Order Block or Liquidity Sweep?\"** — for educational Smart Money trading insights.\n\n"
-            f"How can I assist your trading session today?"
+            f"### 👋 Hello! I am your Gold (XAUUSD) AI Copilot\n\n"
+            f"I am monitoring live Gold price action (**${p:.2f}** on **{tf}**).\n\n"
+            f"**Offline Quant Commands Available:**\n"
+            f"- 📊 **\"Analyze current chart\"** — Full SMC & Model E breakdown.\n"
+            f"- ❓ **\"Why is the setup invalidated?\"** — Setup validity explanation.\n"
+            f"- 🛡️ **\"Calculate lot size for $5,000\"** — 1% risk position sizing.\n\n"
+            f"For full conversational AI powered by **Google Gemini**, add your free Gemini API key via 🔑 **Add Gemini Key**."
         )
-        reasoning = (
-            f"User initiated greeting. Identified active symbol: XAUUSD, current price ${p:.2f}. "
-            f"Surfacing available analytical capabilities and prompt shortcuts."
-        )
+        reasoning = f"Greeting handled in offline mode. Live XAUUSD price: ${p:.2f}."
 
-    # 2. Invalidation / Validity Inquiries ("Why is it invalidated?", "Why canceled?", "Is setup valid?")
     elif any(k in q_lower for k in ["invalid", "why", "cancel", "missed move", "status", "valid"]):
         content = (
-            f"### 🛑 Setup Validity Breakdown — Why This Setup is {validity}\n\n"
-            f"**Current State:** `{validity}` | **Lifecycle Status:** `{status_str}`\n\n"
-            f"**Detailed Invalidation Reason:**\n"
-            f"> {reason}\n\n"
-            f"#### 🔍 What Happened on the Chart?\n"
-            f"- The AI previously identified a **{direction}** bias with an entry range at **`${range_l:.2f} ── ${range_h:.2f}`** and TP1 at **`${tp1:.2f}`**.\n"
-            f"- However, before the market could pull back into our execution range, price **dropped directly into the take-profit target (${tp1:.2f})**.\n"
-            f"- Current live price has now dumped to **`${p:.2f}`**.\n\n"
-            f"#### 🛡️ Institutional Risk Rule: Never Chase a Missed Move\n"
-            f"In Smart Money Concept (SMC) trading, once an expansion target has been reached, the order flow imbalance that created the setup is **already fulfilled**.\n\n"
-            f"If you enter now on a late retest, you are entering **after the profit has already been taken** — this yields negative mathematical expectancy (-EV).\n\n"
-            f"**Terminal Action:** Chart lines were automatically removed to protect your account. The AI is actively scanning for a fresh, high-conviction order block."
+            f"### 🛑 Setup Validity Breakdown ({validity})\n\n"
+            f"**Status:** `{status_str}` | **Validity:** `{validity}`\n\n"
+            f"**Reason:** {reason}\n\n"
+            f"- **Entry Range:** `${range_l:.2f} ── ${range_h:.2f}` | **SL:** `${sl:.2f}` | **TP1:** `${tp1:.2f}`\n"
+            f"- **Live Price:** `${p:.2f}`"
         )
-        reasoning = (
-            f"1. Invalidation Check: Current setup marked '{validity}'.\n"
-            f"2. Cause: Front-run target detected (Low touched ${tp1:.2f} before entry range ${range_l:.2f}-${range_h:.2f} filled).\n"
-            f"3. Risk Guidance: Advised against chasing liquidity after target expansion. Terminal lines cleared."
-        )
+        reasoning = f"Explained setup validity state ({validity}): {reason}"
 
-    # 3. Directional Thesis ("Why SELL?", "Why BUY?", "What direction?")
-    elif any(k in q_lower for k in ["why sell", "why buy", "direction", "bias", "signal", "long", "short"]):
-        content = (
-            f"### 🧭 Directional Bias Thesis — Why **{direction}**?\n\n"
-            f"**Model E Quantitative Consensus:** **{direction} BIAS ({conf}% Edge)**\n"
-            f"**Live Price:** `${p:.2f}` | **Timeframe:** `{tf}` | **Regime:** `{regime}`\n\n"
-            f"#### 1. Contributing Quantitative Drivers\n"
-            f"- **Momentum Pressure:** RSI(14) is printing at `{rsi:.1f}`, reflecting downward directional momentum.\n"
-            f"- **Dynamic Volatility:** ATR(14) is `${atr:.2f}`, confirming clean intraday swing ranges.\n"
-            f"- **Liquidity Sweep:** Institutional liquidity above the Asian session high was purged, setting up a liquidity grab.\n\n"
-            f"#### 2. Execution Discipline\n"
-            f"Even though the bias is **{direction}**, professional discipline dictates **never entering at market price (${p:.2f})**.\n"
-            f"Trade setups require patience: we only enter if price pulls back to the stationary entry range **`${range_l:.2f} ── ${range_h:.2f}`** with locked Stop Loss at **`${sl:.2f}`**."
-        )
-        reasoning = (
-            f"Evaluated multi-model consensus: Direction={direction}, Confidence={conf}%, RSI={rsi:.1f}, ATR=${atr:.2f}. "
-            f"Reinforced institutional pullback discipline."
-        )
-
-    # 4. Lot Sizing & Risk Management ("Lot size", "How much lot", "Calculate risk", "$1000", "$5000", "$10000")
-    elif any(k in q_lower for k in ["lot", "size", "sizing", "budget", "risk", "balance", "account", "equity", "calculator"]):
-        # Parse balance if user specified a number like $5,000 or 5000
+    elif any(k in q_lower for k in ["lot", "size", "sizing", "budget", "risk", "balance", "account", "calculator"]):
         balance_match = re.search(r"\$?([0-9]{1,3}(?:,[0-9]{3})*|[0-9]+(?:\.[0-9]+)?)", last_user_query)
         balance = 10000.0
         if balance_match:
@@ -637,114 +454,54 @@ def generate_local_model_e_analysis(
                 pass
 
         risk_1pct = balance * 0.01
-        risk_half_pct = balance * 0.005
-        risk_2pct = balance * 0.02
-
         oz_1pct = risk_1pct / risk_dist if risk_dist > 0 else 2.0
         lots_1pct = oz_1pct / 100.0
 
-        oz_half = risk_half_pct / risk_dist if risk_dist > 0 else 1.0
-        lots_half = oz_half / 100.0
-
-        oz_2pct = risk_2pct / risk_dist if risk_dist > 0 else 4.0
-        lots_2pct = oz_2pct / 100.0
-
         content = (
-            f"### 🛡️ Precision Position Sizing Calculator — Gold (XAUUSD)\n\n"
-            f"**Account Balance:** `${balance:,.2f}` | **Stop Loss Distance:** `${risk_dist:.2f}` (Trigger `${trigger:.2f}` to SL `${sl:.2f}`)\n\n"
-            f"| Risk Tier | Risk Budget ($) | Volume (Ounces) | Standard Lots (FX / CFD) |\n"
-            f"| :--- | :--- | :--- | :--- |\n"
-            f"| **Conservative (0.5%)** | `${risk_half_pct:,.2f}` | `{oz_half:.2f} oz` | **`{lots_half:.2f} lots`** |\n"
-            f"| **Institutional (1.0%)** | `${risk_1pct:,.2f}` | `{oz_1pct:.2f} oz` | **`{lots_1pct:.2f} lots`** |\n"
-            f"| **Aggressive (2.0%)** | `${risk_2pct:,.2f}` | `{oz_2pct:.2f} oz` | **`{lots_2pct:.2f} lots`** |\n\n"
-            f"#### 📌 Golden Rules for Gold Position Sizing:\n"
-            f"1. **Never exceed 1.0% risk per trade** on Gold due to high dollar-per-pip volatility.\n"
-            f"2. A standard lot (1.00) equals 100 oz ($10 per $0.10 move). For a `${balance:,.2f}` account, recommended size is **`{lots_1pct:.2f} lots`**."
+            f"### 🛡️ Position Sizing Calculator — XAUUSD\n\n"
+            f"**Account Balance:** `${balance:,.2f}` | **Stop Loss Distance:** `${risk_dist:.2f}`\n"
+            f"- **1.0% Risk Budget:** `${risk_1pct:,.2f}`\n"
+            f"- **Recommended Size:** **`{lots_1pct:.2f} lots`** (`{oz_1pct:.2f} oz`)"
         )
-        reasoning = (
-            f"Calculated exact Kelly & fixed-fractional sizing for balance ${balance:,.2f} with risk distance ${risk_dist:.2f}. "
-            f"1% budget = ${risk_1pct:.2f} -> {lots_1pct:.2f} standard lots."
-        )
+        reasoning = f"Computed 1% risk sizing for ${balance:,.2f}: {lots_1pct:.2f} lots."
 
-    # 5. Explicit Chart Analysis Request (e.g. 'Analyze current Gold market structure...')
     elif any(k in q_lower for k in ["analyze", "analysis", "breakdown", "overview", "market structure", "chart", "levels", "plan", "forecast"]):
         content = (
-            f"### 🏛️ Institutional Quantitative Analysis — Gold (XAUUSD)\n\n"
+            f"### 🏛️ Local Model E Quantitative Analysis — Gold (XAUUSD)\n\n"
             f"**Live Price:** `${p:.2f}` | **Timeframe:** `{tf}` | **Regime:** `{regime}`\n\n"
-            f"#### 1. Core Directional Thesis: **{direction} BIAS ({conf}% Edge)**\n"
-            f"The calibrated multi-model ensemble confirms a high-probability **{direction}** setup. "
-            f"Market momentum (RSI: `{rsi:.1f}`) and ATR volatility (`${atr:.2f}`) indicate compression preceding an expansion leg.\n\n"
-            f"#### 2. Quantitative Risk & Execution Levels\n"
-            f"- **Limit Entry Range:** `${range_l:.2f} ── ${range_h:.2f}` (Optimal Trigger: **`${trigger:.2f}`**)\n"
-            f"- **Stationary Stop Loss:** **`${sl:.2f}`** (`-{risk_dist:.2f}` / `-1.0R`)\n"
-            f"- **Take Profit 1 (Scale 70%):** **`${tp1:.2f}`** (`+{abs(tp1 - trigger):.2f}` / `+1.2R`)\n"
-            f"- **Take Profit 2 (Runner 30%):** **`${tp2:.2f}`** (`+{abs(tp2 - trigger):.2f}` / `+2.4R`)\n\n"
-            f"#### 3. Setup Validity & Capital Safety Rules\n"
-            f"- **Status:** `{status_str}` | **Validity:** `{validity}`\n"
-            f"- **Rule:** {reason}\n\n"
-            f"#### 4. Sizing Recommendation ($10,000 Portfolio, 1.0% Risk)\n"
-            f"- **Risk Budget:** `$100.00`\n"
-            f"- **Recommended Volume:** `{(100.0 / risk_dist / 100.0):.2f} lots` (~`{(100.0 / risk_dist):.1f} oz`)"
+            f"- **Directional Bias:** **{direction} ({conf}% Edge)** | **RSI(14):** `{rsi:.1f}` | **ATR(14):** `${atr:.2f}`\n"
+            f"- **Entry Range:** `${range_l:.2f} ── ${range_h:.2f}` (Trigger: **`${trigger:.2f}`**)\n"
+            f"- **Stop Loss:** **`${sl:.2f}`** (`-1.0R`)\n"
+            f"- **TP1:** **`${tp1:.2f}`** (`+1.2R`) | **TP2:** **`${tp2:.2f}`** (`+2.4R`)\n"
+            f"- **Validity:** `{validity}` — {reason}"
         )
-        reasoning = (
-            f"1. Context Ingestion: XAUUSD live spot quoted at ${p:.2f} on {tf}.\n"
-            f"2. Evaluated Model E ensemble: {direction} bias ({conf}% edge).\n"
-            f"3. Formulated stationary risk levels: SL ${sl:.2f}, TP1 ${tp1:.2f}, TP2 ${tp2:.2f}."
-        )
+        reasoning = f"Generated Model E snapshot for XAUUSD ${p:.2f} ({direction}, {conf}%)."
 
-    # 6. Educational / SMC Concepts ("What is FVG?", "What is Order Block?", "Explain liquidity")
-    elif any(k in q_lower for k in ["what is", "explain", "fvg", "fair value gap", "order block", "ob", "sweep", "liquidity", "bos", "choch", "smc"]):
-        content = (
-            f"### 📚 Smart Money Concepts (SMC) & Institutional Gold Mechanics\n\n"
-            f"#### 1. What is an Order Block (OB)?\n"
-            f"An **Order Block** is the last opposing candle before an aggressive impulse move that breaks structure (BOS). It marks where institutional banks placed large limit orders. When price returns to this zone, banks often defend their positioning.\n\n"
-            f"#### 2. What is a Fair Value Gap (FVG)?\n"
-            f"An **FVG** is a 3-candle price pattern where candle 1's high and candle 3's low do not overlap. The empty space in candle 2 represents an **institutional imbalance** where buy/sell volume was asymmetrical. Price acts like a magnet to rebalance this gap.\n\n"
-            f"#### 3. What is a Liquidity Sweep?\n"
-            f"Retail stop losses pool above recent swing highs (buy stops) and below swing lows (sell stops). Institutional algorithms intentionally push price through these levels to **harvest liquidity** before reversing into the true directional expansion.\n\n"
-            f"**On XAUUSD Right Now:** Price is trading at **`${p:.2f}`**. Watch for liquidity sweeps above the session highs before looking for reversal confirmation."
-        )
-        reasoning = (
-            f"Identified educational SMC inquiry. Provided definitions for Order Blocks, FVGs, and Liquidity Sweeps "
-            f"contextualized with current Gold spot price (${p:.2f})."
-        )
-
-    # 8. Unrecognized / Arbitrary text in Offline Mode (e.g. 'adadad')
     else:
         content = (
-            f"### 💬 Offline Copilot Mode (No API Key Connected)\n\n"
+            f"### 🔑 Google Gemini API Key Required for Free-Form Chat\n\n"
             f"I received: **\"{last_user_query}\"**\n\n"
-            f"Because **no external API key** is connected yet, I am running in **Offline Mode**. "
-            f"I cannot have free-form conversational chat without an active AI connection.\n\n"
-            f"**Try asking one of these supported trading questions:**\n"
-            f"- 📊 **\"Analyze current chart\"** (or click the gold button above)\n"
-            f"- ❓ **\"Why is the setup invalidated?\"**\n"
-            f"- 🛡️ **\"Calculate lot size for $5,000\"**\n"
-            f"- 🧭 **\"Why SELL?\"** or **\"Why BUY?\"**\n"
-            f"- 📚 **\"What is an Order Block?\"**\n\n"
-            f"👉 **To chat freely about any topic with real DeepSeek, ChatGPT, or Claude:**\n"
-            f"Click the 🔑 **Add API Key** button in the top right to paste your key. *(Tip: Google Gemini keys are **100% free** at [aistudio.google.com](https://aistudio.google.com) with no credit card required).* "
+            f"No `GEMINI_API_KEY` is configured yet, so I am running in **Local Offline Mode**.\n\n"
+            f"**How to enable Google Gemini (100% Free):**\n"
+            f"1. Visit [aistudio.google.com/apikey](https://aistudio.google.com/apikey) and create a free API key.\n"
+            f"2. Click 🔑 **Add Gemini Key** in the top right of this chat, paste your key, and click **Verify & Save**.\n\n"
+            f"*(Or click **\"📊 Analyze Current Chart\"** above to run the built-in local Model E quant report.)*"
         )
-        reasoning = (
-            f"Received arbitrary input '{last_user_query}' in offline mode with no external API key. "
-            f"Informed user of offline constraints and prompted for API key or supported commands."
-        )
+        reasoning = "Prompted user to connect their Google Gemini API key for full conversational AI."
 
-    # Prepend helpful notice if this was a fallback from an unconfigured external model
-    if is_fallback and requested_provider != "local":
-        notice = (
-            f"> 💡 **Notice:** No `{requested_provider.upper()}_API_KEY` was found in your settings or `.env` file. "
-            f"The **Local Institutional Model E Copilot** has answered your question below.\n"
-            f"> *(To enable responses directly from **{requested_provider.title()} ({requested_model})**, click 🔑 **Add API Key** in the top right.)*\n\n"
+    if is_fallback:
+        content = (
+            f"> 💡 **Notice:** No `GEMINI_API_KEY` was found in your settings or `.env` file. "
+            f"Click 🔑 **Add Gemini Key** in the top right to connect **Google Gemini ({requested_model})**.\n\n"
             f"---\n\n"
+            + content
         )
-        content = notice + content
 
     return ChatResponse(
-        provider="local" if is_fallback else requested_provider,
+        provider="local",
         model=requested_model,
         content=content,
-        reasoning_content=reasoning if requested_model in ("deepseek-reasoner", "o3-mini", "local-model-e") else None,
+        reasoning_content=reasoning,
         chart_summary=f"XAUUSD ${p:.2f} | {direction} Bias | Trigger: ${trigger:.2f} | SL: ${sl:.2f} | TP1: ${tp1:.2f}",
         created_at=datetime.now(timezone.utc).isoformat(),
     )
@@ -756,11 +513,10 @@ def generate_local_model_e_analysis(
 
 @router.post("/chat", response_model=ChatResponse)
 async def chat_with_ai(request: ChatRequest) -> ChatResponse:
-    """Send conversation and live chart context to DeepSeek, ChatGPT, Claude, Gemini, or Local Model E."""
+    """Send conversation and live chart context to Google Gemini or Local Model E."""
     provider = request.provider.lower().strip()
     model = request.model.strip()
 
-    # Prepend chart context to system messages if present
     formatted_context = format_chart_context_prompt(request.chart_context)
     augmented_messages: List[ChatMessage] = []
 
@@ -770,92 +526,34 @@ async def chat_with_ai(request: ChatRequest) -> ChatResponse:
     for m in request.messages:
         augmented_messages.append(m)
 
-    # 1. Local Model E Copilot (Offline / No Key needed)
     if provider == "local" or model == "local-model-e":
         return generate_local_model_e_analysis(
             augmented_messages,
             request.chart_context,
-            requested_provider="local",
             requested_model="local-model-e",
             is_fallback=False,
         )
 
-    # 2. Extract API Key (Priority: request.api_key -> environment variable)
-    api_key = request.api_key or ""
-    if not api_key:
-        if provider == "deepseek":
-            api_key = os.getenv("DEEPSEEK_API_KEY", "")
-        elif provider == "openai":
-            api_key = os.getenv("OPENAI_API_KEY", "")
-        elif provider == "anthropic":
-            api_key = os.getenv("ANTHROPIC_API_KEY", "")
-        elif provider == "gemini":
-            api_key = os.getenv("GEMINI_API_KEY", "") or os.getenv("GOOGLE_API_KEY", "")
+    if provider != "gemini":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported provider '{provider}'. Only Google Gemini ('gemini') and 'local' are supported.",
+        )
 
-    # If no key is provided, gracefully inform user and dynamically answer via Local Model E
+    api_key = _resolve_gemini_api_key(request.api_key)
     if not api_key:
-        logger.info(f"No API key provided for {provider}. Dynamically answering via Local Model E.")
+        logger.info("No GEMINI_API_KEY found. Returning offline Model E guidance.")
         return generate_local_model_e_analysis(
             augmented_messages,
             request.chart_context,
-            requested_provider=provider,
             requested_model=model,
             is_fallback=True,
         )
 
-    # 3. Route to designated provider
-    try:
-        if provider == "deepseek":
-            return await call_deepseek(
-                messages=augmented_messages,
-                model=model,
-                api_key=api_key,
-                temperature=request.temperature or 0.4,
-                max_tokens=request.max_tokens or 2048,
-            )
-        elif provider == "openai":
-            return await call_openai(
-                messages=augmented_messages,
-                model=model,
-                api_key=api_key,
-                temperature=request.temperature or 0.4,
-                max_tokens=request.max_tokens or 2048,
-            )
-        elif provider == "anthropic":
-            return await call_anthropic(
-                messages=augmented_messages,
-                model=model,
-                api_key=api_key,
-                temperature=request.temperature or 0.4,
-                max_tokens=request.max_tokens or 2048,
-            )
-        elif provider == "gemini":
-            return await call_gemini(
-                messages=augmented_messages,
-                model=model,
-                api_key=api_key,
-                temperature=request.temperature or 0.4,
-                max_tokens=request.max_tokens or 2048,
-            )
-        else:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Unsupported provider '{provider}'. Choose 'deepseek', 'openai', 'anthropic', 'gemini', or 'local'.",
-            )
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error executing chat with {provider} ({model}): {e}")
-        # Return fallback with clear explanation instead of hard crash
-        fallback_res = generate_local_model_e_analysis(
-            augmented_messages,
-            request.chart_context,
-            requested_provider=provider,
-            requested_model=model,
-            is_fallback=True,
-        )
-        fallback_res.content = (
-            f"> ⚠️ **{provider.upper()} API Connection Notice:** {str(e)}\n\n"
-            + fallback_res.content
-        )
-        return fallback_res
+    return await call_gemini(
+        messages=augmented_messages,
+        model=model,
+        api_key=api_key,
+        temperature=request.temperature or 0.4,
+        max_tokens=request.max_tokens or 2048,
+    )

@@ -50,6 +50,10 @@ class Settings(BaseSettings):
     API_HOST: str = "0.0.0.0"
     API_PORT: int = 8000
 
+    # Google Gemini API Key
+    GEMINI_API_KEY: str = ""
+    GOOGLE_API_KEY: str = ""
+
     def ensure_directories(self) -> None:
         """Create all required data and report directories if they do not exist."""
         directories = [

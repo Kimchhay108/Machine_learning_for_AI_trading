@@ -568,13 +568,13 @@ export async function stopPaperTrading(): Promise<any> {
 }
 
 // ============================================================================
-// Multi-LLM Chat & Real-Time Chart Analysis (DeepSeek, ChatGPT, Claude, Gemini)
+// Google Gemini AI Chat & Real-Time Chart Analysis
 // ============================================================================
 
 export interface LLMModelItem {
   id: string;
   name: string;
-  provider: 'deepseek' | 'openai' | 'anthropic' | 'gemini' | 'local';
+  provider: 'gemini' | 'local';
   provider_name: string;
   description: string;
   strengths: string[];
@@ -656,6 +656,24 @@ export async function sendChatMessage(payload: ChatRequestPayload): Promise<Chat
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: 'Chat request failed' }));
     throw new Error(err.detail || 'Chat request failed');
+  }
+  return res.json();
+}
+
+export interface VerifyGeminiKeyResponse {
+  valid: boolean;
+  message: string;
+  available_models: string[];
+}
+
+export async function verifyGeminiKey(apiKey: string): Promise<VerifyGeminiKeyResponse> {
+  const res = await fetch(`${API_BASE}/api/llm/verify-gemini`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ api_key: apiKey }),
+  });
+  if (!res.ok) {
+    throw new Error('Failed to verify Google Gemini API key');
   }
   return res.json();
 }

@@ -356,5 +356,188 @@
       "risk_reward_viable": true
     },
     "bars_elapsed": 0
+  },
+  "XAUUSD_H1": {
+    "setup_id": "AI-XAUUSD-H1-1794603600000",
+    "instrument": "XAUUSD",
+    "timeframe": "H1",
+    "direction": "SELL",
+    "entry_reference_price": 3557.89,
+    "stop_loss_reference": 3576.81,
+    "take_profit_reference": 3535.19,
+    "take_profit_2": 3512.48,
+    "risk_reward_ratio": 1.2,
+    "prediction_timestamp": 1794603600000,
+    "created_at_utc": "2026-11-21 13:50:24 UTC",
+    "confidence": 0.5898,
+    "bullish_probability": 0.3312,
+    "bearish_probability": 0.3681,
+    "neutral_probability": 0.3007,
+    "market_regime": "Ranging",
+    "model_version": "v1.2.1",
+    "contributing_features": {
+      "top_technical_drivers": [
+        "vol_ratio_20",
+        "bb_pct_b",
+        "rsi_14"
+      ],
+      "top_smc_drivers": [
+        "fvg_bullish_unmitigated_count",
+        "fvg_bearish_unmitigated_count",
+        "dealing_range_pos"
+      ],
+      "active_ict_setups": [],
+      "all_model_setups": [
+        {
+          "model_key": "ensemble",
+          "model_name": "Model E: Calibrated Multi-Model Ensemble",
+          "direction": "SELL",
+          "entry_price": 3549.79,
+          "stop_loss": 3572.95,
+          "take_profit": 3522.0,
+          "risk_reward_ratio": 1.2,
+          "risk_distance_usd": 23.16,
+          "confidence_pct": 59.0,
+          "why_explanation": "Stacked meta-calibrator triggers SELL with 59.0% directional confidence, clearing the 50.0% execution filter. 3/5 sub-models agree on Bearish downside. Dynamic ATR Stop Loss at $3572.95 with 1.2 R:R Target at $3522.0.",
+          "key_drivers": [
+            "Meta-Model Stacking",
+            "Confidence 59.0%",
+            "Regime: Ranging"
+          ]
+        },
+        {
+          "model_key": "smc_ict",
+          "model_name": "Model B: SMC & ICT 2022 Mentorship",
+          "direction": "WAIT",
+          "entry_price": 3549.79,
+          "stop_loss": 3526.63,
+          "take_profit": 3607.7,
+          "risk_reward_ratio": 2.5,
+          "risk_distance_usd": 23.16,
+          "confidence_pct": 39.9,
+          "why_explanation": "Model B is in WAIT: No active ICT 2022 Mentorship FVG or Silver Bullet macro window currently triggered. Active swing range: Low $3867.64 \u2500\u2500 High $3905.66 (0.41054237466462484 dealing range). Awaiting liquidity sweep.",
+          "key_drivers": [
+            "Dealing Range: 0.41054237466462484",
+            "Swing Low: $3867.64"
+          ]
+        },
+        {
+          "model_key": "technical",
+          "model_name": "Model A: Technical Momentum (Indicators)",
+          "direction": "WAIT",
+          "entry_price": 3549.79,
+          "stop_loss": 3526.63,
+          "take_profit": 3596.11,
+          "risk_reward_ratio": 2.0,
+          "risk_distance_usd": 23.16,
+          "confidence_pct": 39.4,
+          "why_explanation": "Model A is in WAIT: Technical indicator conditions not met (RSI: 43.2, MACD hist: 1.37, EMA alignment: -1). Awaiting clear pullback or momentum expansion.",
+          "key_drivers": [
+            "RSI(14): 43.2",
+            "MACD Hist: 1.37",
+            "EMA Align: -1"
+          ]
+        },
+        {
+          "model_key": "price_action",
+          "model_name": "Model D: Price Action & Rejections",
+          "direction": "WAIT",
+          "entry_price": 3549.79,
+          "stop_loss": 3531.26,
+          "take_profit": 3586.85,
+          "risk_reward_ratio": 2.0,
+          "risk_distance_usd": 18.53,
+          "confidence_pct": 40.0,
+          "why_explanation": "Model D is in WAIT: Candlestick morphology (High $3885.31 / Low $3869.31) lacks decisive wick rejection or pin bar formation. Waiting for extreme wick test.",
+          "key_drivers": [
+            "High: $3885.31",
+            "Low: $3869.31",
+            "ATR: $15.44"
+          ]
+        },
+        {
+          "model_key": "volume_profile",
+          "model_name": "Model F: Volume Profile (Auction Theory)",
+          "direction": "WAIT",
+          "entry_price": 3549.79,
+          "stop_loss": 3526.63,
+          "take_profit": 3607.7,
+          "risk_reward_ratio": 2.5,
+          "risk_distance_usd": 23.16,
+          "confidence_pct": 38.0,
+          "why_explanation": "Model F in WAIT: Price ($3549.79) trading within rotation bounds. POC: $3890.62, VAH: $3904.05, VAL: $3877.18.",
+          "key_drivers": [
+            "POC: $3890.62",
+            "VAH: $3904.05",
+            "VAL: $3877.18"
+          ]
+        },
+        {
+          "model_key": "footprint",
+          "model_name": "Model G: Footprint & Order Flow",
+          "direction": "WAIT",
+          "entry_price": 3549.79,
+          "stop_loss": 3531.26,
+          "take_profit": 3586.85,
+          "risk_reward_ratio": 2.0,
+          "risk_distance_usd": 18.53,
+          "confidence_pct": 38.7,
+          "why_explanation": "Model G in WAIT: Delta balanced (+1.9). No significant trapped volume or CVD divergence detected.",
+          "key_drivers": [
+            "Delta: +1.9",
+            "CVD Divergence: None"
+          ]
+        }
+      ],
+      "take_profit_2": 3494.21,
+      "tp1": 3522.0,
+      "tp2": 3494.21,
+      "sl": 3572.95,
+      "entry": 3549.79,
+      "submodel_agreement": {
+        "tech_prediction": 0,
+        "smc_prediction": 2,
+        "price_action_prediction": 0,
+        "volume_profile_prediction": 0,
+        "footprint_prediction": 2
+      },
+      "setup_id": "AI-XAUUSD-H1-1794603600000",
+      "entry_range_low": 3554.42,
+      "entry_range_high": 3561.37,
+      "trigger_price": 3557.89,
+      "locked_sl": 3576.81,
+      "locked_tp1": 3535.19,
+      "locked_tp2": 3512.48,
+      "signal_status": "PENDING_TRIGGER",
+      "show_chart_lines": true,
+      "setup_validity": "VALID",
+      "is_valid_to_trade": true
+    },
+    "signal_status": "PENDING_TRIGGER",
+    "current_r_multiple": 0.0,
+    "highest_price_seen": 3557.98,
+    "lowest_price_seen": 3529.17,
+    "is_setup_locked": true,
+    "bars_active": 0,
+    "last_evaluated_price": 3549.79,
+    "entry_range_low": 3554.42,
+    "entry_range_high": 3561.37,
+    "trigger_price": 3557.89,
+    "show_chart_lines": false,
+    "trade_ended_reason": "\u274c INVALIDATED (Missed Move): Price hit TP1 ($3535.19) before entry fill. The downside expansion is already completed \u2014 DO NOT ENTER.",
+    "trade_ended_at_utc": null,
+    "ai_recommendation_text": "AI Quantitative Model E triggers SELL BIAS (58% edge). Recommend selling when price retests the $3554.42 \u2500\u2500 $3561.37 range.",
+    "distance_to_trigger": 8.1,
+    "setup_validity": "INVALIDATED",
+    "is_valid_to_trade": false,
+    "validity_reason": "\u274c INVALIDATED (Missed Move): Price hit TP1 ($3535.19) before entry fill. The downside expansion is already completed \u2014 DO NOT ENTER.",
+    "validity_checks": {
+      "structure_intact": true,
+      "target_not_frontrun": false,
+      "macro_news_safe": true,
+      "time_decay_valid": true,
+      "risk_reward_viable": true
+    },
+    "bars_elapsed": 0
   }
 }

@@ -275,14 +275,14 @@ export default function DashboardPage() {
               />
             </div>
             <div className="lg:col-span-4 xl:col-span-3 space-y-3.5 overflow-y-auto max-h-[calc(100vh-175px)]">
-              {/* Quick switch to AI Chat Copilot banner */}
+              {/* Quick switch to Google Gemini AI Chat Copilot banner */}
               <button
                 onClick={() => setActiveTab('chat')}
                 className="w-full py-2 px-3 rounded-lg bg-dark-850 hover:bg-dark-800 border border-gold-500/30 hover:border-gold-500/60 text-xs text-gold-300 font-mono font-bold flex items-center justify-between transition group shadow-md"
               >
                 <span className="flex items-center space-x-2">
                   <Bot className="w-4 h-4 text-gold-400 group-hover:animate-bounce" />
-                  <span>Ask DeepSeek / GPT / Claude</span>
+                  <span>Ask Google Gemini AI</span>
                 </span>
                 <span className="text-[10px] bg-gold-500/20 text-gold-400 px-1.5 py-0.5 rounded">
                   Open Chat →

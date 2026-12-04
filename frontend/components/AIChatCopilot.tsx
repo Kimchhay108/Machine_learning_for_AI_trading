@@ -8,6 +8,7 @@ import {
   fetchChatModels,
   fetchProviderStatus,
   sendChatMessage,
+  verifyGeminiKey,
   PredictionResponse,
   MarketFeaturesResponse,
   Candle,
@@ -16,26 +17,21 @@ import {
   Bot,
   Brain,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Copy,
-  Cpu,
   Key,
-  Layers,
-  Maximize2,
-  Minimize2,
   RefreshCw,
   Send,
-  Shield,
   Sparkles,
   Target,
   Trash2,
-  TrendingDown,
-  TrendingUp,
   User,
   Zap,
   Info,
   X,
+  AlertCircle,
 } from 'lucide-react';
 
 interface AIChatCopilotProps {
@@ -48,10 +44,26 @@ interface AIChatCopilotProps {
 }
 
 const QUICK_PROMPTS = [
-  { label: '📊 Analyze Current Chart', prompt: 'Analyze current Gold (XAUUSD) market structure, liquidity sweeps, order blocks, and provide an institutional execution plan with entry range, SL, and TP targets.' },
-  { label: '🎯 Validate Current AI Setup', prompt: 'Is the current AI trade setup valid or invalidated? Verify front-run targets, swing structure integrity, and risk-reward payoff.' },
-  { label: '🛡️ Calculate Lot Size (1% Risk)', prompt: 'Calculate exact lot size and dollar risk for a $10,000 account risking 1.0% ($100 budget) based on current stop loss distance.' },
-  { label: '🔍 Multi-Timeframe Confluence', prompt: 'Assess multi-timeframe alignment across M5, M15, and H1 for Gold. Are higher timeframe institutional levels aligning with current intraday momentum?' },
+  {
+    label: '📊 Analyze Current Chart',
+    prompt:
+      'Analyze current Gold (XAUUSD) market structure, liquidity sweeps, order blocks, and provide an institutional execution plan with entry range, SL, and TP targets.',
+  },
+  {
+    label: '🎯 Validate Current AI Setup',
+    prompt:
+      'Is the current AI trade setup valid or invalidated? Verify front-run targets, swing structure integrity, and risk-reward payoff.',
+  },
+  {
+    label: '🛡️ Calculate Lot Size (1% Risk)',
+    prompt:
+      'Calculate exact lot size and dollar risk for a $10,000 account risking 1.0% ($100 budget) based on current stop loss distance.',
+  },
+  {
+    label: '🔍 Multi-Timeframe Confluence',
+    prompt:
+      'Assess multi-timeframe alignment across M5, M15, and H1 for Gold. Are higher timeframe institutional levels aligning with current intraday momentum?',
+  },
 ];
 
 export default function AIChatCopilot({
@@ -63,17 +75,17 @@ export default function AIChatCopilot({
   compact = false,
 }: AIChatCopilotProps) {
   const [models, setModels] = useState<LLMModelItem[]>([]);
-  const [selectedModelId, setSelectedModelId] = useState<string>('deepseek-reasoner');
-  const [selectedProvider, setSelectedProvider] = useState<string>('deepseek');
+  const [selectedModelId, setSelectedModelId] = useState<string>('gemini-2.5-flash');
+  const [selectedProvider, setSelectedProvider] = useState<string>('gemini');
   const [includeChartContext, setIncludeChartContext] = useState<boolean>(true);
 
   const [messages, setMessages] = useState<ChatMessageItem[]>([
     {
       role: 'assistant',
       content:
-        '👋 Welcome to the **Institutional AI Trading Copilot**.\n\n' +
-        'I can analyze live **Gold (XAUUSD)** price action, evaluate Smart Money Concepts (SMC), and formulate precise execution plans using **DeepSeek (R1/V3)**, **ChatGPT (GPT-4o)**, **Claude (3.5 Sonnet)**, or **Google Gemini**.\n\n' +
-        '👉 Click **"📊 Analyze Current Chart"** below or ask me any question regarding your trading setup!',
+        '👋 Welcome to your **Google Gemini AI Trading Copilot**.\n\n' +
+        'I can analyze live **Gold (XAUUSD)** price action, evaluate Smart Money Concepts (SMC), calculate position sizing, and answer any question using **Google Gemini**.\n\n' +
+        '👉 Click **🔑 Add Gemini Key** above to connect your free Google AI Studio key, or click **"📊 Analyze Current Chart"** below!',
       timestamp: new Date().toLocaleTimeString(),
     },
   ]);
@@ -84,41 +96,29 @@ export default function AIChatCopilot({
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const [expandedReasoning, setExpandedReasoning] = useState<Record<number, boolean>>({});
 
-  // API Keys state
-  const [apiKeys, setApiKeys] = useState<{
-    deepseek: string;
-    openai: string;
-    anthropic: string;
-    gemini: string;
-  }>({
-    deepseek: '',
-    openai: '',
-    anthropic: '',
-    gemini: '',
-  });
+  // Google Gemini API Key & verification state
+  const [geminiKey, setGeminiKey] = useState<string>('');
+  const [verifyingKey, setVerifyingKey] = useState<boolean>(false);
+  const [verifyResult, setVerifyResult] = useState<{ valid: boolean; message: string } | null>(null);
+  const [serverHasGeminiKey, setServerHasGeminiKey] = useState<boolean>(false);
 
-  const [serverKeyStatus, setServerKeyStatus] = useState<Record<string, boolean>>({});
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
-  // Load API keys from localStorage
+  // Load saved Gemini API key from localStorage (and clean up any legacy keys)
   useEffect(() => {
     if (typeof window !== 'undefined') {
-      setApiKeys({
-        deepseek: localStorage.getItem('llm_key_deepseek') || '',
-        openai: localStorage.getItem('llm_key_openai') || '',
-        anthropic: localStorage.getItem('llm_key_anthropic') || '',
-        gemini: localStorage.getItem('llm_key_gemini') || '',
-      });
+      const saved = localStorage.getItem('llm_key_gemini') || '';
+      setGeminiKey(saved);
     }
   }, []);
 
-  // Fetch model catalog & server status
+  // Fetch Gemini model catalog & server status
   useEffect(() => {
     const init = async () => {
       try {
         const [mList, sStatus] = await Promise.all([
           fetchChatModels().catch(() => []),
-          fetchProviderStatus().catch(() => ({})),
+          fetchProviderStatus().catch(() => ({} as Record<string, any>)),
         ]);
         if (mList.length > 0) {
           setModels(mList);
@@ -126,9 +126,9 @@ export default function AIChatCopilot({
           setSelectedModelId(def.id);
           setSelectedProvider(def.provider);
         }
-        setServerKeyStatus(sStatus);
+        setServerHasGeminiKey(Boolean(sStatus?.gemini));
       } catch (err) {
-        console.error('Error fetching chat models:', err);
+        console.error('Error fetching Gemini models:', err);
       }
     };
     init();
@@ -144,20 +144,68 @@ export default function AIChatCopilot({
     const m = models.find((x) => x.id === modelId);
     if (m) {
       setSelectedProvider(m.provider);
+    } else if (modelId === 'local-model-e') {
+      setSelectedProvider('local');
+    } else {
+      setSelectedProvider('gemini');
     }
   };
 
-  const handleSaveKey = (provider: 'deepseek' | 'openai' | 'anthropic' | 'gemini', val: string) => {
-    const updated = { ...apiKeys, [provider]: val.trim() };
-    setApiKeys(updated);
+  const handleSaveKeyLocal = (val: string) => {
+    const trimmed = val.trim();
+    setGeminiKey(trimmed);
+    setVerifyResult(null);
     if (typeof window !== 'undefined') {
-      localStorage.setItem(`llm_key_${provider}`, val.trim());
+      localStorage.setItem('llm_key_gemini', trimmed);
+    }
+  };
+
+  const handleVerifyAndSaveKey = async () => {
+    if (!geminiKey.trim()) {
+      setVerifyResult({ valid: false, message: 'Please paste your Google Gemini API key first.' });
+      return;
+    }
+    setVerifyingKey(true);
+    setVerifyResult(null);
+    try {
+      const res = await verifyGeminiKey(geminiKey.trim());
+      setVerifyResult({ valid: res.valid, message: res.message });
+      if (res.valid) {
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('llm_key_gemini', geminiKey.trim());
+        }
+        // If Google returned available models and our current model isn't in them, keep curated or add discovered
+        if (res.available_models && res.available_models.length > 0) {
+          setModels((prev) => {
+            const existingIds = new Set(prev.map((p) => p.id));
+            const extras: LLMModelItem[] = res.available_models
+              .filter((id) => !existingIds.has(id) && !id.includes('embedding') && !id.includes('imagen'))
+              .slice(0, 6)
+              .map((id) => ({
+                id,
+                name: id,
+                provider: 'gemini' as const,
+                provider_name: 'Google Gemini',
+                description: 'Verified Google Gemini model available for your API key.',
+                strengths: ['Verified available'],
+                has_reasoning: id.includes('2.5') || id.includes('3') || id.includes('thinking'),
+                context_window: '1M tokens',
+                pricing: 'Gemini API',
+                is_default: false,
+              }));
+            return [...prev.filter((p) => p.provider === 'gemini'), ...extras, ...prev.filter((p) => p.provider === 'local')];
+          });
+        }
+      }
+    } catch (err: any) {
+      setVerifyResult({ valid: false, message: err.message || 'Verification failed.' });
+    } finally {
+      setVerifyingKey(false);
     }
   };
 
   const currentSelectedModel = models.find((m) => m.id === selectedModelId);
-  const activeKey = apiKeys[selectedProvider as keyof typeof apiKeys] || '';
-  const hasServerKey = serverKeyStatus[selectedProvider] || selectedProvider === 'local';
+  const isKeyConnected = Boolean(geminiKey.trim()) || serverHasGeminiKey || selectedProvider === 'local';
 
   // Build live chart context payload
   const buildChartContext = (): ChartContextPayload => {
@@ -211,7 +259,7 @@ export default function AIChatCopilot({
         messages: newThread.map((m) => ({ role: m.role, content: m.content })),
         provider: selectedProvider,
         model: selectedModelId,
-        api_key: activeKey || undefined,
+        api_key: geminiKey.trim() || undefined,
         chart_context: chartCtx,
         temperature: 0.4,
       });
@@ -225,7 +273,6 @@ export default function AIChatCopilot({
 
       setMessages((prev) => [...prev, assistantMsg]);
 
-      // If response has reasoning, open it by default
       if (res.reasoning_content) {
         setExpandedReasoning((prev) => ({ ...prev, [newThread.length]: true }));
       }
@@ -234,9 +281,9 @@ export default function AIChatCopilot({
         ...prev,
         {
           role: 'assistant',
-          content: `⚠️ **Error communicating with ${selectedProvider.toUpperCase()}:** ${
+          content: `⚠️ **Google Gemini Error:** ${
             err.message || 'Unknown network error'
-          }\n\nPlease verify your API key in **API Key Settings** or switch to the **Local Model E** engine.`,
+          }\n\nPlease check your Google Gemini API key via 🔑 **Add Gemini Key**, or switch to **Local Model E Quant Engine (Offline)**.`,
           timestamp: new Date().toLocaleTimeString(),
         },
       ]);
@@ -255,11 +302,13 @@ export default function AIChatCopilot({
     setMessages([
       {
         role: 'assistant',
-        content: '💬 Chat history cleared. Ready for your next query or chart analysis!',
+        content: '💬 Chat history cleared. Ready for your next Google Gemini query or live chart analysis!',
         timestamp: new Date().toLocaleTimeString(),
       },
     ]);
   };
+
+  const geminiModels = models.filter((m) => m.provider === 'gemini');
 
   return (
     <div
@@ -272,74 +321,68 @@ export default function AIChatCopilot({
       {/* ========================================================================= */}
       <div className="bg-dark-850 border-b border-dark-700 px-4 py-2.5 flex items-center justify-between shrink-0">
         <div className="flex items-center space-x-3">
-          <div className="w-8 h-8 rounded-lg bg-gold-500/10 border border-gold-500/30 flex items-center justify-center">
-            <Sparkles className="w-4 h-4 text-gold-400" />
+          <div className="w-8 h-8 rounded-lg bg-blue-500/15 border border-blue-500/30 flex items-center justify-center">
+            <Sparkles className="w-4 h-4 text-blue-400" />
           </div>
           <div>
             <div className="flex items-center space-x-2">
               <h2 className="text-xs font-bold uppercase tracking-wider text-white">
-                AI Market Copilot
+                Google Gemini Copilot
               </h2>
-              <span className="text-[10px] bg-gold-500/15 border border-gold-500/30 text-gold-400 font-mono px-1.5 py-0.2 rounded font-semibold">
-                Multi-LLM
+              <span className="text-[10px] bg-blue-500/15 border border-blue-500/30 text-blue-300 font-mono px-1.5 py-0.2 rounded font-semibold">
+                Gemini API
               </span>
             </div>
             <span className="text-[10px] text-gray-400 block font-mono">
-              DeepSeek • ChatGPT • Claude • Gemini • Model E
+              Live Chart Analysis • SMC • Risk Management
             </span>
           </div>
         </div>
 
-        {/* Model Selector & API Key Settings */}
+        {/* Model Selector & Gemini API Key Settings */}
         <div className="flex items-center space-x-2">
-          {/* Model Dropdown */}
           <div className="relative">
             <select
               value={selectedModelId}
               onChange={(e) => handleModelChange(e.target.value)}
-              className="bg-dark-800 border border-dark-700 text-gold-300 text-xs rounded-lg px-2.5 py-1.5 font-mono font-semibold focus:outline-none focus:border-gold-500 cursor-pointer pr-7"
+              className="bg-dark-800 border border-dark-700 text-blue-300 text-xs rounded-lg px-2.5 py-1.5 font-mono font-semibold focus:outline-none focus:border-blue-500 cursor-pointer pr-7"
             >
-              <optgroup label="🐋 DeepSeek (Flagship Reasoning & Chat)">
-                <option value="deepseek-reasoner">DeepSeek R1 (Reasoner Chain-of-Thought)</option>
-                <option value="deepseek-chat">DeepSeek V3 (Chat Fast)</option>
+              <optgroup label="🔵 Google Gemini Models">
+                {geminiModels.length > 0 ? (
+                  geminiModels.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name}
+                    </option>
+                  ))
+                ) : (
+                  <>
+                    <option value="gemini-2.5-flash">Gemini 2.5 Flash</option>
+                    <option value="gemini-2.5-pro">Gemini 2.5 Pro</option>
+                    <option value="gemini-2.0-flash">Gemini 2.0 Flash</option>
+                  </>
+                )}
               </optgroup>
-              <optgroup label="🟢 OpenAI (ChatGPT)">
-                <option value="gpt-4o">ChatGPT (GPT-4o Multimodal)</option>
-                <option value="gpt-4o-mini">ChatGPT (GPT-4o Mini)</option>
-                <option value="o3-mini">OpenAI o3-mini (STEM Reasoning)</option>
-              </optgroup>
-              <optgroup label="🟣 Anthropic (Claude)">
-                <option value="claude-3-5-sonnet-20241022">Claude 3.5 Sonnet (Institutional Precision)</option>
-                <option value="claude-3-5-haiku-20241022">Claude 3.5 Haiku (Fast)</option>
-              </optgroup>
-              <optgroup label="🔵 Google Gemini">
-                <option value="gemini-1.5-flash">Gemini 1.5 Flash (Fast Free Tier)</option>
-                <option value="gemini-1.5-pro">Gemini 1.5 Pro (2M Context)</option>
-                <option value="gemini-2.0-flash">Gemini 2.0 Flash (Next-Gen)</option>
-              </optgroup>
-              <optgroup label="⚡ Built-in Local Engine (Zero Key Needed)">
-                <option value="local-model-e">Local Institutional Model E (Free / Built-in)</option>
+              <optgroup label="⚡ Built-in Offline Quant Engine">
+                <option value="local-model-e">Local Model E Quant Engine (Offline)</option>
               </optgroup>
             </select>
           </div>
 
-          {/* API Key Modal Button */}
           <button
             onClick={() => setShowKeyModal(true)}
-            title="Configure API Keys for DeepSeek, OpenAI, Claude, Gemini"
+            title="Configure Google Gemini API Key"
             className={`flex items-center space-x-1.5 px-2.5 py-1.5 text-xs rounded-lg border transition font-mono ${
-              activeKey || hasServerKey
+              isKeyConnected
                 ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-300 hover:bg-emerald-900/50'
                 : 'bg-amber-950/40 border-amber-500/40 text-amber-300 hover:bg-amber-900/50 animate-pulse'
             }`}
           >
             <Key className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">
-              {activeKey || hasServerKey ? 'Key Connected' : 'Add API Key'}
+              {isKeyConnected ? 'Gemini Connected' : 'Add Gemini Key'}
             </span>
           </button>
 
-          {/* Clear Chat */}
           <button
             onClick={clearChat}
             title="Clear Chat History"
@@ -395,14 +438,17 @@ export default function AIChatCopilot({
               type="checkbox"
               checked={includeChartContext}
               onChange={(e) => setIncludeChartContext(e.target.checked)}
-              className="rounded bg-dark-750 border-dark-600 text-gold-500 focus:ring-0"
+              className="rounded bg-dark-750 border-dark-600 text-blue-500 focus:ring-0"
             />
             <span>Feed Live Chart Context</span>
           </label>
 
-          {/* Prominent Action Button: Analyze Chart Now */}
           <button
-            onClick={() => handleSend('Analyze current Gold (XAUUSD) market structure, order blocks, fair value gaps, and recommend an execution plan with entry, invalidation, and profit targets.')}
+            onClick={() =>
+              handleSend(
+                'Analyze current Gold (XAUUSD) market structure, order blocks, fair value gaps, and recommend an execution plan with entry, invalidation, and profit targets.'
+              )
+            }
             disabled={loading}
             className="flex items-center space-x-1.5 bg-gradient-to-r from-gold-600 to-gold-500 hover:from-gold-500 hover:to-gold-400 text-black px-3 py-1 rounded-lg text-xs font-bold font-mono shadow-md shadow-gold-500/20 active:scale-95 transition"
           >
@@ -455,11 +501,11 @@ export default function AIChatCopilot({
                   </>
                 ) : (
                   <>
-                    <div className="w-5 h-5 rounded-full bg-cyan-500/20 text-cyan-400 flex items-center justify-center">
+                    <div className="w-5 h-5 rounded-full bg-blue-500/20 text-blue-400 flex items-center justify-center">
                       <Bot className="w-3 h-3" />
                     </div>
                     <span className="font-bold text-gray-300">
-                      {currentSelectedModel?.name || 'AI Copilot'}
+                      {currentSelectedModel?.name || 'Google Gemini'}
                     </span>
                     <span>•</span>
                     <span>{msg.timestamp}</span>
@@ -467,7 +513,6 @@ export default function AIChatCopilot({
                 )}
               </div>
 
-              {/* Message Content Box */}
               <div
                 className={`max-w-[90%] sm:max-w-[85%] rounded-2xl p-4 text-xs leading-relaxed border shadow-md relative group ${
                   isUser
@@ -475,9 +520,9 @@ export default function AIChatCopilot({
                     : 'bg-dark-850 border-dark-700 text-gray-200 rounded-tl-sm'
                 }`}
               >
-                {/* DeepSeek R1 Step-by-Step Reasoning (Chain-of-Thought) Accordion */}
+                {/* Gemini Thinking Process Accordion (when available) */}
                 {!isUser && msg.reasoning_content && (
-                  <div className="mb-3 rounded-lg border border-indigo-500/40 bg-indigo-950/20 overflow-hidden">
+                  <div className="mb-3 rounded-lg border border-blue-500/40 bg-blue-950/20 overflow-hidden">
                     <button
                       onClick={() =>
                         setExpandedReasoning((prev) => ({
@@ -485,12 +530,12 @@ export default function AIChatCopilot({
                           [idx]: !prev[idx],
                         }))
                       }
-                      className="w-full px-3 py-2 flex items-center justify-between text-left text-[11px] font-mono font-bold text-indigo-300 hover:bg-indigo-900/30 transition"
+                      className="w-full px-3 py-2 flex items-center justify-between text-left text-[11px] font-mono font-bold text-blue-300 hover:bg-blue-900/30 transition"
                     >
                       <span className="flex items-center space-x-2">
-                        <Brain className="w-3.5 h-3.5 text-indigo-400 animate-pulse" />
+                        <Brain className="w-3.5 h-3.5 text-blue-400 animate-pulse" />
                         <span>
-                          🧠 {currentSelectedModel?.has_reasoning ? `${currentSelectedModel.name} Thinking Process` : 'Model E Quantitative Reasoning Trace'} (Chain-of-Thought)
+                          🧠 {currentSelectedModel?.name || 'Gemini'} Thinking Process
                         </span>
                       </span>
                       {expandedReasoning[idx] ? (
@@ -501,19 +546,15 @@ export default function AIChatCopilot({
                     </button>
 
                     {expandedReasoning[idx] && (
-                      <div className="p-3 bg-dark-900/80 border-t border-indigo-500/30 text-[11px] text-gray-300 font-mono whitespace-pre-wrap leading-relaxed max-h-60 overflow-y-auto">
+                      <div className="p-3 bg-dark-900/80 border-t border-blue-500/30 text-[11px] text-gray-300 font-mono whitespace-pre-wrap leading-relaxed max-h-60 overflow-y-auto">
                         {msg.reasoning_content}
                       </div>
                     )}
                   </div>
                 )}
 
-                {/* Markdown text body */}
-                <div className="whitespace-pre-wrap font-sans space-y-2">
-                  {msg.content}
-                </div>
+                <div className="whitespace-pre-wrap font-sans space-y-2">{msg.content}</div>
 
-                {/* Copy button */}
                 <button
                   onClick={() => handleCopy(msg.content, idx)}
                   title="Copy to clipboard"
@@ -532,15 +573,13 @@ export default function AIChatCopilot({
 
         {loading && (
           <div className="flex items-start space-x-2">
-            <div className="w-6 h-6 rounded-full bg-cyan-500/20 text-cyan-400 flex items-center justify-center shrink-0">
+            <div className="w-6 h-6 rounded-full bg-blue-500/20 text-blue-400 flex items-center justify-center shrink-0">
               <Bot className="w-3.5 h-3.5 animate-spin" />
             </div>
             <div className="bg-dark-850 border border-dark-700 rounded-2xl rounded-tl-sm p-4 text-xs text-gray-400 flex items-center space-x-2">
-              <RefreshCw className="w-4 h-4 animate-spin text-gold-400" />
+              <RefreshCw className="w-4 h-4 animate-spin text-blue-400" />
               <span className="font-mono">
-                {selectedModelId.includes('reasoner')
-                  ? 'DeepSeek R1 is computing step-by-step reasoning & SMC math...'
-                  : `${currentSelectedModel?.name || 'AI'} is formulating institutional market analysis...`}
+                {currentSelectedModel?.name || 'Google Gemini'} is analyzing live Gold chart data...
               </span>
             </div>
           </div>
@@ -565,9 +604,9 @@ export default function AIChatCopilot({
               type="text"
               value={inputValue}
               onChange={(e) => setInputValue(e.target.value)}
-              placeholder={`Ask ${currentSelectedModel?.name || 'AI Copilot'} about Gold structure, levels, or risk...`}
+              placeholder={`Ask ${currentSelectedModel?.name || 'Google Gemini'} about Gold structure, levels, or risk...`}
               disabled={loading}
-              className="w-full bg-dark-900 border border-dark-700 rounded-xl px-4 py-2.5 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-gold-500 font-sans transition"
+              className="w-full bg-dark-900 border border-dark-700 rounded-xl px-4 py-2.5 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 font-sans transition"
             />
           </div>
 
@@ -576,7 +615,7 @@ export default function AIChatCopilot({
             disabled={loading || !inputValue.trim()}
             className={`p-2.5 rounded-xl font-bold transition flex items-center justify-center ${
               inputValue.trim() && !loading
-                ? 'bg-gold-500 hover:bg-gold-400 text-black shadow-lg shadow-gold-500/20 active:scale-95'
+                ? 'bg-blue-500 hover:bg-blue-400 text-white shadow-lg shadow-blue-500/20 active:scale-95'
                 : 'bg-dark-800 text-gray-500 border border-dark-700 cursor-not-allowed'
             }`}
           >
@@ -585,22 +624,24 @@ export default function AIChatCopilot({
         </form>
 
         <div className="flex items-center justify-between mt-2 px-1 text-[10px] text-gray-400 font-mono">
-          <span>Active Provider: <strong className="text-gold-300">{selectedProvider.toUpperCase()}</strong> ({selectedModelId})</span>
-          <span>Tip: Shift+Enter or click Send to submit</span>
+          <span>
+            Active Model: <strong className="text-blue-300">{selectedModelId}</strong>
+          </span>
+          <span>Powered by Google Gemini API</span>
         </div>
       </div>
 
       {/* ========================================================================= */}
-      {/* API Key Settings Modal */}
+      {/* Google Gemini API Key Modal */}
       {/* ========================================================================= */}
       {showKeyModal && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-dark-900 border border-dark-700 rounded-2xl w-full max-w-lg p-5 space-y-4 shadow-2xl relative">
             <div className="flex items-center justify-between border-b border-dark-700 pb-3">
               <div className="flex items-center space-x-2">
-                <Key className="w-5 h-5 text-gold-400" />
+                <Key className="w-5 h-5 text-blue-400" />
                 <h3 className="text-sm font-bold text-white uppercase tracking-wider font-mono">
-                  LLM API Key Settings
+                  Google Gemini API Key Setup
                 </h3>
               </div>
               <button
@@ -611,111 +652,76 @@ export default function AIChatCopilot({
               </button>
             </div>
 
-            <p className="text-xs text-gray-300 leading-relaxed">
-              Enter your API keys below to enable direct streaming from DeepSeek, OpenAI, Claude, or Google Gemini. Keys are stored locally in your browser.
-            </p>
-
-            <div className="space-y-3">
-              {/* DeepSeek */}
-              <div>
-                <label className="text-xs font-mono font-bold text-gray-300 flex items-center justify-between mb-1">
-                  <span>🐋 DeepSeek API Key (R1 & V3)</span>
+            <div className="bg-blue-950/30 border border-blue-500/30 rounded-lg p-3 text-xs text-blue-200 space-y-1.5">
+              <p className="font-semibold">How to get a free Google Gemini API key (30 seconds):</p>
+              <ol className="list-decimal list-inside space-y-1 text-[11px] text-gray-300">
+                <li>
+                  Open{' '}
                   <a
-                    href="https://platform.deepseek.com"
+                    href="https://aistudio.google.com/apikey"
                     target="_blank"
                     rel="noreferrer"
-                    className="text-[10px] text-gold-400 hover:underline"
+                    className="text-blue-400 underline font-semibold"
                   >
-                    platform.deepseek.com
-                  </a>
-                </label>
-                <input
-                  type="password"
-                  value={apiKeys.deepseek}
-                  onChange={(e) => handleSaveKey('deepseek', e.target.value)}
-                  placeholder="sk-..."
-                  className="w-full bg-dark-800 border border-dark-700 rounded-lg px-3 py-2 text-xs font-mono text-white placeholder-gray-500 focus:outline-none focus:border-gold-500"
-                />
-              </div>
-
-              {/* OpenAI */}
-              <div>
-                <label className="text-xs font-mono font-bold text-gray-300 flex items-center justify-between mb-1">
-                  <span>🟢 OpenAI API Key (ChatGPT / GPT-4o)</span>
-                  <a
-                    href="https://platform.openai.com/api-keys"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-[10px] text-gold-400 hover:underline"
-                  >
-                    platform.openai.com
-                  </a>
-                </label>
-                <input
-                  type="password"
-                  value={apiKeys.openai}
-                  onChange={(e) => handleSaveKey('openai', e.target.value)}
-                  placeholder="sk-proj-..."
-                  className="w-full bg-dark-800 border border-dark-700 rounded-lg px-3 py-2 text-xs font-mono text-white placeholder-gray-500 focus:outline-none focus:border-gold-500"
-                />
-              </div>
-
-              {/* Anthropic Claude */}
-              <div>
-                <label className="text-xs font-mono font-bold text-gray-300 flex items-center justify-between mb-1">
-                  <span>🟣 Anthropic API Key (Claude 3.5 Sonnet)</span>
-                  <a
-                    href="https://console.anthropic.com"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-[10px] text-gold-400 hover:underline"
-                  >
-                    console.anthropic.com
-                  </a>
-                </label>
-                <input
-                  type="password"
-                  value={apiKeys.anthropic}
-                  onChange={(e) => handleSaveKey('anthropic', e.target.value)}
-                  placeholder="sk-ant-..."
-                  className="w-full bg-dark-800 border border-dark-700 rounded-lg px-3 py-2 text-xs font-mono text-white placeholder-gray-500 focus:outline-none focus:border-gold-500"
-                />
-              </div>
-
-              {/* Google Gemini */}
-              <div>
-                <label className="text-xs font-mono font-bold text-gray-300 flex items-center justify-between mb-1">
-                  <span>🔵 Google Gemini API Key (Flash / Pro)</span>
-                  <a
-                    href="https://aistudio.google.com"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-[10px] text-gold-400 hover:underline"
-                  >
-                    aistudio.google.com (Free tier available)
-                  </a>
-                </label>
-                <input
-                  type="password"
-                  value={apiKeys.gemini}
-                  onChange={(e) => handleSaveKey('gemini', e.target.value)}
-                  placeholder="AIzaSy..."
-                  className="w-full bg-dark-800 border border-dark-700 rounded-lg px-3 py-2 text-xs font-mono text-white placeholder-gray-500 focus:outline-none focus:border-gold-500"
-                />
-              </div>
+                    aistudio.google.com/apikey
+                  </a>{' '}
+                  and sign in with Google.
+                </li>
+                <li>Click <strong>Create API key</strong> and copy it.</li>
+                <li>Paste it below and click <strong>Verify & Save</strong>.</li>
+              </ol>
             </div>
 
-            <div className="pt-2 border-t border-dark-700 flex items-center justify-between">
-              <span className="text-[11px] text-gray-400 flex items-center gap-1">
-                <Info className="w-3.5 h-3.5 text-gold-400" />
-                No key? Select <strong>Local Model E</strong> for free offline analysis.
-              </span>
-              <button
-                onClick={() => setShowKeyModal(false)}
-                className="bg-gold-500 hover:bg-gold-400 text-black px-4 py-1.5 rounded-lg text-xs font-bold font-mono transition"
+            <div>
+              <label className="text-xs font-mono font-bold text-gray-300 block mb-1.5">
+                🔵 Google Gemini API Key
+              </label>
+              <input
+                type="password"
+                value={geminiKey}
+                onChange={(e) => handleSaveKeyLocal(e.target.value)}
+                placeholder="AIzaSy..."
+                className="w-full bg-dark-800 border border-dark-700 rounded-lg px-3 py-2 text-xs font-mono text-white placeholder-gray-500 focus:outline-none focus:border-blue-500"
+              />
+            </div>
+
+            {verifyResult && (
+              <div
+                className={`p-2.5 rounded-lg border text-xs flex items-start space-x-2 ${
+                  verifyResult.valid
+                    ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-300'
+                    : 'bg-red-950/40 border-red-500/40 text-red-300'
+                }`}
               >
-                Done
-              </button>
+                {verifyResult.valid ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                )}
+                <span>{verifyResult.message}</span>
+              </div>
+            )}
+
+            <div className="pt-2 border-t border-dark-700 flex items-center justify-between gap-2">
+              <span className="text-[11px] text-gray-400 flex items-center gap-1">
+                <Info className="w-3.5 h-3.5 text-blue-400" />
+                Stored locally in browser (or set <code className="text-gray-300">GEMINI_API_KEY</code> in <code className="text-gray-300">.env</code>).
+              </span>
+              <div className="flex items-center space-x-2">
+                <button
+                  onClick={handleVerifyAndSaveKey}
+                  disabled={verifyingKey}
+                  className="bg-blue-600 hover:bg-blue-500 text-white px-3 py-1.5 rounded-lg text-xs font-bold font-mono transition disabled:opacity-60"
+                >
+                  {verifyingKey ? 'Verifying...' : 'Verify & Save'}
+                </button>
+                <button
+                  onClick={() => setShowKeyModal(false)}
+                  className="bg-dark-800 hover:bg-dark-700 text-gray-200 px-3 py-1.5 rounded-lg text-xs font-bold font-mono transition border border-dark-700"
+                >
+                  Close
+                </button>
+              </div>
             </div>
           </div>
         </div>
