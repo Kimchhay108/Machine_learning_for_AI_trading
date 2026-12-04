@@ -33,7 +33,7 @@ class MT5RiskConfigRequest(BaseModel):
     max_risk_pct: float = Field(default=1.0, ge=0.1, le=5.0)
     max_lot_size: float = Field(default=0.10, ge=0.01, le=1.0)
     max_open_positions: int = Field(default=2, ge=1, le=5)
-    max_spread_points: int = Field(default=80, ge=5, le=300)
+    max_spread_points: int = Field(default=500, ge=5, le=2000)
     min_confidence: float = Field(default=0.65, ge=0.50, le=0.95)
 
 
@@ -173,9 +173,9 @@ async def gemini_analyze_and_trade(req: GeminiTradeRequest) -> Dict[str, Any]:
         strategy_rules = f"""MODE: ⚡ 1-MINUTE (M1) FAST SCALPING
 RULES:
 1. Return ONLY valid JSON with keys: "action" ("BUY", "SELL", or "HOLD"), "confidence" (float 0.0-1.0), "stop_loss" (float price), "take_profit" (float price), "reason" (concise 1-2 sentence explanation).
-2. Analyze the 1-minute (M1) candles above for micro-momentum bursts, 1m liquidity sweeps, and immediate order-flow continuation.
-3. Use TIGHT 1m Scalping Stop Loss ($1.20 to $3.00 from live price) and QUICK Take Profit (1.2x to 1.5x SL distance, e.g., $1.50 to $4.50).
-4. If spread is too wide (>50 pts) or 1m candles are flat/choppy with zero momentum, choose "HOLD".
+2. Analyze the 1-minute (M1) candles above for micro-momentum bursts, 1m liquidity sweeps, or immediate trend continuation.
+3. Use TIGHT 1m Scalping Stop Loss ($1.50 to $3.00 from live price) and QUICK Take Profit (1.2x to 1.5x SL distance, e.g., $2.00 to $4.50).
+4. Current spread is ${abs(live_ask - live_bid):.2f}. Only choose "HOLD" if spread > $0.60 or 1m candles are completely flat with zero directional edge.
 5. For BUY: stop_loss MUST be strictly below {live_ask:.2f} and take_profit strictly above {live_ask:.2f}.
 6. For SELL: stop_loss MUST be strictly above {live_bid:.2f} and take_profit strictly below {live_bid:.2f}."""
     else:
@@ -192,7 +192,7 @@ Analyze the live market data below and return a STRICT JSON trade decision.
 LIVE MARKET STATE:
 - MT5 Connected: {mt5_state.get('connected')}
 - Broker Symbol: {tick.get('symbol', 'XAUUSD')}
-- Live Bid / Ask: ${live_bid:.2f} / ${live_ask:.2f} (Spread: {tick.get('spread_points', 0)} pts)
+- Live Bid / Ask: ${live_bid:.2f} / ${live_ask:.2f} (Spread: ${abs(live_ask - live_bid):.2f})
 - Account Balance: ${acct.get('balance', 10000.0):.2f} (Mode: {acct.get('trade_mode', 'DEMO')})
 - Open Positions Count: {len(mt5_state.get('open_positions') or [])}
 - Timeframe: {req.timeframe}

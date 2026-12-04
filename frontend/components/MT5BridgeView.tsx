@@ -67,8 +67,15 @@ export default function MT5BridgeView({
   const [autoTrade, setAutoTrade] = useState(false);
   const [proposal, setProposal] = useState<any>(null);
   const [actionBanner, setActionBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [lastAutoStatus, setLastAutoStatus] = useState<string | null>(null);
 
   const autoTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const autoRunningRef = useRef<boolean>(false);
+  const latestMarketRef = useRef({ currentPrice, timeframe, prediction, candles });
+
+  useEffect(() => {
+    latestMarketRef.current = { currentPrice, timeframe, prediction, candles };
+  }, [currentPrice, timeframe, prediction, candles]);
 
   const refreshStatus = async () => {
     try {
@@ -102,45 +109,61 @@ export default function MT5BridgeView({
       clearInterval(autoTimerRef.current);
       autoTimerRef.current = null;
     }
-    if (!autoTrade || !status?.connected) return;
+    if (!autoTrade || !status?.connected) {
+      setLastAutoStatus(null);
+      return;
+    }
 
     const intervalMs = tradingMode === 'scalp' ? 10000 : 60000;
 
     const runCycle = async () => {
+      if (autoRunningRef.current) return;
+      autoRunningRef.current = true;
+      const nowStr = new Date().toLocaleTimeString();
+      setLastAutoStatus(`[${nowStr}] Scanning M1 market with Gemini...`);
       try {
+        const mkt = latestMarketRef.current;
         const savedKey = typeof window !== 'undefined' ? localStorage.getItem('llm_key_gemini') || undefined : undefined;
         const res = await runGeminiMT5Trade({
           model: 'gemini-3.5-flash',
           api_key: savedKey,
           auto_execute: true,
           trading_mode: tradingMode,
-          current_price: currentPrice || undefined,
-          timeframe: tradingMode === 'scalp' ? 'M1' : timeframe,
-          market_regime: prediction?.market_regime,
-          model_e_direction: prediction?.direction,
-          model_e_confidence: prediction?.confidence,
-          recent_candles: candles.slice(-8),
+          current_price: mkt.currentPrice || undefined,
+          timeframe: tradingMode === 'scalp' ? 'M1' : mkt.timeframe,
+          market_regime: mkt.prediction?.market_regime,
+          model_e_direction: mkt.prediction?.direction,
+          model_e_confidence: mkt.prediction?.confidence,
+          recent_candles: mkt.candles.slice(-8),
         });
         setProposal(res.proposal);
         if (res.execution?.success) {
-          setActionBanner({
-            type: 'ok',
-            text: `${tradingMode === 'scalp' ? '⚡ Scalp' : 'Auto-Trade'} Executed: ${res.execution.direction} ${res.execution.volume} ${res.execution.symbol} @ $${res.execution.price} (Ticket #${res.execution.ticket})`,
-          });
+          const msg = `${tradingMode === 'scalp' ? '⚡ 1m Scalp' : 'Auto-Trade'} Executed: ${res.execution.direction} ${res.execution.volume} ${res.execution.symbol} @ $${res.execution.price} (Ticket #${res.execution.ticket})`;
+          setActionBanner({ type: 'ok', text: msg });
+          setLastAutoStatus(`[${nowStr}] ${msg}`);
           refreshStatus();
+        } else if (res.execution?.skipped) {
+          setLastAutoStatus(`[${nowStr}] Checked: ${res.proposal?.action} (${Math.round((res.proposal?.confidence || 0) * 100)}%) — ${res.execution.reason}`);
         } else if (res.execution?.error) {
           setActionBanner({ type: 'err', text: res.execution.error });
+          setLastAutoStatus(`[${nowStr}] Blocked: ${res.execution.error}`);
         }
       } catch (e: any) {
-        setActionBanner({ type: 'err', text: e.message || 'Auto-trade cycle error' });
+        const errMsg = e.message || 'Auto-trade cycle error';
+        setActionBanner({ type: 'err', text: errMsg });
+        setLastAutoStatus(`[${nowStr}] Error: ${errMsg}`);
+      } finally {
+        autoRunningRef.current = false;
       }
     };
 
+    // Run immediately on toggle, then repeat on interval
+    runCycle();
     autoTimerRef.current = setInterval(runCycle, intervalMs);
     return () => {
       if (autoTimerRef.current) clearInterval(autoTimerRef.current);
     };
-  }, [autoTrade, tradingMode, status?.connected, currentPrice, timeframe, prediction, candles]);
+  }, [autoTrade, tradingMode, status?.connected]);
 
   const handleConnect = async () => {
     setConnecting(true);
@@ -607,6 +630,13 @@ export default function MT5BridgeView({
           </div>
 
           {/* Gemini Structured Proposal Output */}
+          {lastAutoStatus && (
+            <div className="bg-dark-950 border border-emerald-500/30 rounded-lg px-3 py-2 text-[11px] font-mono text-emerald-300 flex items-center space-x-2">
+              <Activity className="w-3.5 h-3.5 text-emerald-400 animate-pulse shrink-0" />
+              <span>{lastAutoStatus}</span>
+            </div>
+          )}
+
           {proposal && (
             <div className="bg-dark-850 border border-blue-500/30 rounded-xl p-4 space-y-2.5 text-xs">
               <div className="flex items-center justify-between">

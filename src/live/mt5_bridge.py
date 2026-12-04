@@ -39,7 +39,8 @@ class RiskGuardConfig:
     max_risk_pct: float = 1.0
     max_lot_size: float = 0.10
     max_open_positions: int = 2
-    max_spread_points: int = 80
+    max_spread_usd: float = 0.60  # $0.60 max spread (works for both 2-digit and 3-digit brokers)
+    max_spread_points: int = 500
     min_confidence: float = 0.65
     magic_number: int = 20261204
 
@@ -179,11 +180,13 @@ class MT5Bridge:
             tick = mt5.symbol_info_tick(self._symbol)
             sym_info = mt5.symbol_info(self._symbol)
             if tick and sym_info:
+                spread_usd = round(max(0.0, tick.ask - tick.bid), sym_info.digits)
                 tick_data = {
                     "symbol": self._symbol,
                     "bid": round(tick.bid, sym_info.digits),
                     "ask": round(tick.ask, sym_info.digits),
                     "spread_points": sym_info.spread,
+                    "spread_usd": spread_usd,
                     "digits": sym_info.digits,
                     "volume_min": sym_info.volume_min,
                     "volume_max": sym_info.volume_max,
@@ -301,10 +304,12 @@ class MT5Bridge:
             if not sym or not tick:
                 return {"success": False, "error": f"No live tick for {symbol}."}
 
-            if sym.spread > self.risk_config.max_spread_points:
+            spread_usd = round(max(0.0, tick.ask - tick.bid), sym.digits)
+            max_allowed_usd = 0.60 if self.risk_config.trading_mode == "scalp" else 1.00
+            if spread_usd > max_allowed_usd:
                 return {
                     "success": False,
-                    "error": f"BLOCKED BY RISK GUARD: Spread ({sym.spread} pts) exceeds max ({self.risk_config.max_spread_points} pts).",
+                    "error": f"BLOCKED BY RISK GUARD: Spread (${spread_usd:.2f}) exceeds max (${max_allowed_usd:.2f}).",
                 }
 
             open_pos = mt5.positions_get(symbol=symbol) or []
