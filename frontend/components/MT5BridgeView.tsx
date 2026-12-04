@@ -574,7 +574,7 @@ export default function MT5BridgeView({
                                 onClick={async () => {
                                   setConnecting(true);
                                   try {
-                                    await connectMT5({ terminal_path: acc.terminal_path });
+                                    await connectMT5({ terminal_path: acc.terminal_path || undefined });
                                     await refreshStatus();
                                   } finally {
                                     setConnecting(false);
