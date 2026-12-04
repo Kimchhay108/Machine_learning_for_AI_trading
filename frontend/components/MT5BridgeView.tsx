@@ -873,7 +873,7 @@ export default function MT5BridgeView({
           </div>
           <span className="text-[10px] font-mono font-bold px-2.5 py-1 rounded-full bg-dark-850 border border-dark-700 text-gold-300">
             {(status?.accounts || []).filter((a) => a.enabled).length > 0
-              ? `Broadcasting to ${(status?.accounts || []).filter((a) => a.enabled).length} Account(s)`
+              ? `⚡ Parallel Broadcast: ${status?.connected ? 'Main + ' : ''}${(status?.accounts || []).filter((a) => a.enabled).length} Account(s)`
               : 'Single Active Terminal Mode'}
           </span>
         </div>

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
+import subprocess
+import sys
 import threading
 from dataclasses import dataclass, asdict
 from datetime import datetime, timezone
@@ -231,10 +234,16 @@ class MT5Bridge:
             if not ok:
                 err = mt5.last_error()
                 self._connected = False
-                self._last_error = (
-                    f"MT5 initialize failed {err}. Make sure MetaTrader 5 Desktop is installed, "
-                    f"open on this Windows PC, and logged into a Demo account."
-                )
+                if err and err[0] == -6:
+                    self._last_error = (
+                        f"MT5 Authorization Failed (-6): Wrong Login ID, Trading Password, or exact Server name "
+                        f"(e.g. Exness-MT5Trial6 vs Trial7/Trial8). Tip: Leave Login/Password/Server blank to attach to the already-open MT5 window."
+                    )
+                else:
+                    self._last_error = (
+                        f"MT5 initialize failed {err}. Make sure MetaTrader 5 Desktop is installed, "
+                        f"open on this Windows PC, and logged into a Demo account."
+                    )
                 logger.warning(self._last_error)
                 return {"connected": False, "error": self._last_error}
 
@@ -676,6 +685,34 @@ class MT5Bridge:
                 })
             return out
 
+    def _run_worker_subprocess(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Run isolated MT5 worker subprocess so multiple terminals execute in parallel."""
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-m", "src.live.mt5_worker"],
+                input=json.dumps(payload),
+                text=True,
+                capture_output=True,
+                timeout=20,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                return json.loads(proc.stdout.strip().splitlines()[-1])
+            return {
+                "account_id": payload.get("account_id"),
+                "account_label": payload.get("account_label", "MT5"),
+                "login": payload.get("login"),
+                "success": False,
+                "error": proc.stderr.strip() or "Worker failed",
+            }
+        except Exception as e:
+            return {
+                "account_id": payload.get("account_id"),
+                "account_label": payload.get("account_label", "MT5"),
+                "login": payload.get("login"),
+                "success": False,
+                "error": str(e),
+            }
+
     def execute_order_all_accounts(
         self,
         direction: str,
@@ -684,15 +721,35 @@ class MT5Bridge:
         confidence: float = 0.75,
         comment: str = "Gemini AI",
     ) -> List[Dict[str, Any]]:
-        """Execute a trade across all enabled MT5 accounts (or the currently attached terminal if none saved)."""
+        """Execute the same signal simultaneously across the Main Connected Terminal AND all enabled multi-accounts."""
         enabled = self.get_enabled_accounts()
-        if not enabled:
-            sl_dist = 2.5
-            status = self.get_status()
-            tick = status.get("symbol_tick") or {}
+        main_status = self.get_status()
+        main_connected = bool(main_status.get("connected"))
+        main_acct = main_status.get("account") or {}
+        main_login = main_acct.get("login")
+
+        enabled_logins = {a.login for a in enabled}
+        include_main = main_connected and (main_login not in enabled_logins)
+
+        results: List[Dict[str, Any]] = []
+        risk_dict = {
+            "demo_only": self.risk_config.demo_only,
+            "trading_mode": self.risk_config.trading_mode,
+            "max_risk_pct": self.risk_config.max_risk_pct,
+            "max_lot_size": self.risk_config.max_lot_size,
+            "max_open_positions": self.risk_config.max_open_positions,
+            "max_spread_usd": self.risk_config.max_spread_usd,
+            "magic_number": self.risk_config.magic_number,
+        }
+
+        # Split enabled accounts into parallel (have terminal_path) vs sequential (no terminal_path)
+        parallel_accounts = [a for a in enabled if a.terminal_path]
+        sequential_accounts = [a for a in enabled if not a.terminal_path]
+
+        def _exec_main() -> Dict[str, Any]:
+            tick = main_status.get("symbol_tick") or {}
             ref = tick.get("ask") if direction.upper() == "BUY" else tick.get("bid")
-            if ref and stop_loss > 0:
-                sl_dist = abs(float(ref) - stop_loss)
+            sl_dist = abs(float(ref) - stop_loss) if (ref and stop_loss > 0) else 2.5
             lots = self.calculate_safe_lot_size(sl_dist, confidence=confidence, direction=direction)
             res = self.execute_market_order(
                 direction=direction,
@@ -701,13 +758,45 @@ class MT5Bridge:
                 volume=lots,
                 comment=comment,
             )
-            acct = status.get("account") or {}
-            res["account_label"] = acct.get("name") or "Active Terminal"
-            res["login"] = acct.get("login")
-            return [res]
+            res["account_label"] = f"Main (#{main_login})"
+            res["login"] = main_login
+            return res
 
-        results: List[Dict[str, Any]] = []
-        for acc in enabled:
+        # 1. Execute Main Terminal + all terminal_path accounts IN PARALLEL (same instant!)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, 1 + len(parallel_accounts))) as pool:
+            futures = []
+            if include_main:
+                futures.append(("main", None, pool.submit(_exec_main)))
+            for acc in parallel_accounts:
+                payload = {
+                    "task": "execute",
+                    "account_id": acc.id,
+                    "account_label": acc.label,
+                    "login": acc.login,
+                    "password": acc.password,
+                    "server": acc.server,
+                    "terminal_path": acc.terminal_path,
+                    "direction": direction,
+                    "stop_loss": stop_loss,
+                    "take_profit": take_profit,
+                    "confidence": confidence,
+                    "comment": comment,
+                    "risk_config": risk_dict,
+                }
+                futures.append(("worker", acc, pool.submit(self._run_worker_subprocess, payload)))
+
+            for kind, acc, fut in futures:
+                r = fut.result()
+                if kind == "worker" and acc is not None:
+                    if r.get("balance") is not None:
+                        acc.last_balance = r.get("balance")
+                    if r.get("trade_mode"):
+                        acc.last_trade_mode = r.get("trade_mode")
+                    acc.last_status = "OK" if r.get("success") else (r.get("error") or "Error")
+                results.append(r)
+
+        # 2. Execute any sequential accounts (without terminal_path)
+        for acc in sequential_accounts:
             with self._lock:
                 err = self._switch_to_account_unlocked(acc)
             if err:
@@ -731,8 +820,9 @@ class MT5Bridge:
             res["login"] = acc.login
             results.append(res)
 
-        with self._lock:
-            self._save_accounts()
+        if enabled:
+            with self._lock:
+                self._save_accounts()
         return results
 
     def close_position_on_account(self, ticket: int, account_id: Optional[str] = None) -> Dict[str, Any]:
@@ -747,32 +837,41 @@ class MT5Bridge:
         return self.close_position(ticket)
 
     def get_all_accounts_positions(self) -> List[Dict[str, Any]]:
-        """Gather open positions across all enabled accounts (or current terminal if none saved)."""
-        enabled = self.get_enabled_accounts()
-        if not enabled:
-            st = self.get_status()
-            pos = st.get("open_positions") or []
-            acct = st.get("account") or {}
-            for p in pos:
-                p["account_id"] = None
-                p["account_label"] = acct.get("name") or "Active Terminal"
-                p["login"] = acct.get("login")
-            return pos
-
+        """Gather open positions across BOTH the Main Connected Terminal and all enabled multi-accounts."""
         all_pos: List[Dict[str, Any]] = []
+        seen_tickets = set()
+
+        st = self.get_status()
+        if st.get("connected"):
+            acct = st.get("account") or {}
+            for p in (st.get("open_positions") or []):
+                p["account_id"] = None
+                p["account_label"] = f"Main (#{acct.get('login')})"
+                p["login"] = acct.get("login")
+                all_pos.append(p)
+                seen_tickets.add(p["ticket"])
+
+        enabled = self.get_enabled_accounts()
+        main_login = (st.get("account") or {}).get("login") if st.get("connected") else None
         for acc in enabled:
+            if main_login and acc.login == main_login:
+                continue
             with self._lock:
                 err = self._switch_to_account_unlocked(acc)
             if err:
                 continue
-            st = self.get_status()
-            for p in (st.get("open_positions") or []):
+            acc_st = self.get_status()
+            for p in (acc_st.get("open_positions") or []):
+                if p["ticket"] in seen_tickets:
+                    continue
                 p["account_id"] = acc.id
                 p["account_label"] = acc.label
                 p["login"] = acc.login
                 all_pos.append(p)
-        with self._lock:
-            self._save_accounts()
+                seen_tickets.add(p["ticket"])
+        if enabled:
+            with self._lock:
+                self._save_accounts()
         return all_pos
 
 
