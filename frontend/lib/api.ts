@@ -750,9 +750,11 @@ export interface MT5StatusResponse {
     trading_mode: string;
     model: string;
     interval_seconds: number;
+    auto_close_enabled?: boolean;
     last_check_at?: string | null;
     last_action?: string | null;
     trades_executed: number;
+    trades_closed?: number;
     logs: { time: string; type: string; message: string }[];
   };
 }
@@ -853,6 +855,7 @@ export async function startMT5AutoTrader(payload: {
   model?: string;
   api_key?: string;
   interval_seconds?: number;
+  auto_close_enabled?: boolean;
 }): Promise<any> {
   const res = await fetch(`${API_BASE}/api/mt5/auto/start`, {
     method: 'POST',
@@ -860,6 +863,21 @@ export async function startMT5AutoTrader(payload: {
     body: JSON.stringify(payload),
   });
   if (!res.ok) throw new Error('Failed to start Autonomous AI Trader');
+  return res.json();
+}
+
+export async function manageMT5PositionsWithGemini(payload: {
+  model?: string;
+  api_key?: string;
+  auto_execute: boolean;
+  trading_mode?: 'standard' | 'scalp';
+}): Promise<any> {
+  const res = await fetch(`${API_BASE}/api/mt5/gemini-manage`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error('Gemini position review failed');
   return res.json();
 }
 

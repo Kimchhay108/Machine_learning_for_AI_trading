@@ -29,9 +29,11 @@ class AutoTraderState:
         self.model: str = "gemini-3.5-flash-lite"
         self.api_key: Optional[str] = None
         self.interval_seconds: int = 20
+        self.auto_close_enabled: bool = True
         self.last_check_at: Optional[str] = None
         self.last_action: Optional[str] = None
         self.trades_executed: int = 0
+        self.trades_closed: int = 0
         self.logs: List[Dict[str, Any]] = []
 
     def add_log(self, status_type: str, message: str) -> None:
@@ -49,9 +51,11 @@ class AutoTraderState:
             "trading_mode": self.trading_mode,
             "model": self.model,
             "interval_seconds": self.interval_seconds,
+            "auto_close_enabled": self.auto_close_enabled,
             "last_check_at": self.last_check_at,
             "last_action": self.last_action,
             "trades_executed": self.trades_executed,
+            "trades_closed": self.trades_closed,
             "logs": self.logs,
         }
 
@@ -64,6 +68,7 @@ class AutoTraderStartRequest(BaseModel):
     model: str = "gemini-3.5-flash-lite"
     api_key: Optional[str] = None
     interval_seconds: int = Field(default=20, ge=10, le=300)
+    auto_close_enabled: bool = True
 
 
 # ============================================================================
@@ -139,6 +144,27 @@ async def _autonomous_trade_loop() -> None:
                 _auto_trader.last_action = "WAITING_MT5"
                 _auto_trader.add_log("warn", "MT5 terminal disconnected — waiting for connection.")
             else:
+                # 1. Manage & optionally auto-close open positions based on live market view
+                open_pos = mt5_state.get("open_positions") or []
+                if len(open_pos) > 0 and _auto_trader.auto_close_enabled:
+                    mgr_res = await gemini_manage_open_positions(
+                        GeminiManageRequest(
+                            model=_auto_trader.model,
+                            api_key=_auto_trader.api_key,
+                            auto_execute=True,
+                            trading_mode=_auto_trader.trading_mode,
+                        )
+                    )
+                    for d in mgr_res.get("decisions") or []:
+                        if d.get("closed"):
+                            _auto_trader.trades_closed += 1
+                            _auto_trader.last_action = f"CLOSED #{d.get('ticket')}"
+                            _auto_trader.add_log(
+                                "trade",
+                                f"[{mgr_res.get('model')}] AI CLOSED #{d.get('ticket')} (P&L ${d.get('profit', 0):+.2f}) — {d.get('reason')}",
+                            )
+
+                # 2. Check for new entry if slot available
                 req = GeminiTradeRequest(
                     model=_auto_trader.model,
                     api_key=_auto_trader.api_key,
@@ -192,6 +218,7 @@ async def start_auto_trader(req: AutoTraderStartRequest) -> Dict[str, Any]:
     if req.api_key:
         _auto_trader.api_key = req.api_key
     _auto_trader.interval_seconds = req.interval_seconds
+    _auto_trader.auto_close_enabled = req.auto_close_enabled
 
     if not _auto_trader.running:
         _auto_trader.running = True
@@ -334,6 +361,154 @@ def _compute_m1_scalp_indicators(candles: List[Dict[str, Any]]) -> Dict[str, Any
         "swing_low_15": swing_low_15,
         "sweep_signal": sweep_signal,
     }
+
+
+class GeminiManageRequest(BaseModel):
+    model: str = "gemini-3.5-flash-lite"
+    api_key: Optional[str] = None
+    auto_execute: bool = True
+    trading_mode: Optional[str] = None
+
+
+@router.post("/gemini-manage")
+async def gemini_manage_open_positions(req: GeminiManageRequest) -> Dict[str, Any]:
+    """Let Google Gemini review all open MT5 positions and close any trade if structure reversed or profit target is threatened."""
+    bridge = get_mt5_bridge()
+    mt5_state = bridge.get_status()
+    if not mt5_state.get("connected"):
+        return {"model": req.model, "decisions": [], "message": "MT5 not connected."}
+
+    open_positions = mt5_state.get("open_positions") or []
+    if not open_positions:
+        return {"model": req.model, "decisions": [], "message": "No open positions to review."}
+
+    tick = mt5_state.get("symbol_tick") or {}
+    live_bid = tick.get("bid") or 0.0
+    live_ask = tick.get("ask") or live_bid
+    mode = (req.trading_mode or bridge.risk_config.trading_mode or "scalp").lower().strip()
+
+    candles = bridge.get_recent_m1_candles(30)
+    if not candles:
+        try:
+            from src.api.routers.market import fetch_live_realtime_gold_candles
+            live_m1 = fetch_live_realtime_gold_candles(timeframe="M1", limit=30)
+            if live_m1:
+                candles = [{"open": c.open, "high": c.high, "low": c.low, "close": c.close} for c in live_m1]
+        except Exception:
+            pass
+
+    stats = _compute_m1_scalp_indicators(candles)
+    pos_lines = []
+    for p in open_positions:
+        pos_lines.append(
+            f"- Ticket #{p['ticket']}: {p['type']} {p['volume']} {p['symbol']} | Entry=${p['price_open']:.2f} | "
+            f"Current=${p['price_current']:.2f} | SL=${p['sl']:.2f} | TP=${p['tp']:.2f} | Floating P&L=${p['profit']:+.2f}"
+        )
+
+    stats_str = ""
+    if stats:
+        stats_str = (
+            f"EMA 9 / EMA 21: ${stats['ema9']:.2f} / ${stats['ema21']:.2f} (Trend: {stats['ema_trend']})\n"
+            f"RSI(7): {stats['rsi7']} | ATR(14): ${stats['atr14']:.2f} | Sweep: {stats['sweep_signal']}"
+        )
+
+    prompt = f"""You are an institutional Gold (XAUUSD) risk & position manager on MT5 ({mode.upper()} mode).
+Review each open position below against live market structure and decide whether to HOLD or CLOSE early.
+
+LIVE MARKET:
+- Bid / Ask: ${live_bid:.2f} / ${live_ask:.2f}
+{stats_str}
+
+OPEN POSITIONS:
+{chr(10).join(pos_lines)}
+
+RULES:
+1. Return ONLY valid JSON: {{"decisions": [{{"ticket": int, "action": "HOLD"|"CLOSE", "reason": "1 concise sentence"}}]}}
+2. Choose "CLOSE" ONLY if:
+   - Market structure/EMA 9-21 clearly reversed against the position, OR a strong opposing Liquidity Sweep formed, OR
+   - In scalp mode, the trade is in solid profit and hitting RSI(7) extreme (>78 for BUY, <22 for SELL).
+3. Otherwise choose "HOLD" and let the SL/TP work (do not panic-close on minor 1-tick noise).
+"""
+
+    api_key = _resolve_gemini_api_key(req.api_key)
+    used_model = req.model.replace("models/", "").strip()
+    decisions: Optional[List[Dict[str, Any]]] = None
+
+    if api_key:
+        fallback_chain = []
+        for m_cand in [used_model, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3-flash-preview", "gemini-3.5-flash"]:
+            if m_cand not in fallback_chain:
+                fallback_chain.append(m_cand)
+
+        payload = {
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "generationConfig": {"temperature": 0.15, "maxOutputTokens": 1024, "responseMimeType": "application/json"},
+        }
+        async with httpx.AsyncClient(timeout=25.0) as client:
+            for cand in fallback_chain:
+                try:
+                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{cand}:generateContent?key={api_key}"
+                    res = await client.post(url, headers={"Content-Type": "application/json"}, json=payload)
+                    if res.status_code == 200:
+                        data = res.json()
+                        raw_txt = "".join(
+                            p.get("text", "")
+                            for p in (data.get("candidates") or [{}])[0].get("content", {}).get("parts", [])
+                            if p.get("thought") is not True
+                        )
+                        parsed = json.loads(raw_txt)
+                        decisions = parsed.get("decisions") or []
+                        used_model = cand
+                        break
+                except Exception:
+                    continue
+
+    # Local Quant Reversal Fallback if Gemini unavailable
+    if decisions is None:
+        used_model = "local-quant-fallback"
+        decisions = []
+        trend = stats.get("ema_trend", "CHOPPY/FLAT")
+        sweep = stats.get("sweep_signal", "NONE")
+        for p in open_positions:
+            should_close = False
+            why = "Structure intact — holding position."
+            if p["type"] == "BUY" and (trend == "BEARISH" or "BEARISH_SWEEP" in sweep):
+                should_close = True
+                why = f"Local Quant Reversal: {trend} / {sweep} against BUY position."
+            elif p["type"] == "SELL" and (trend == "BULLISH" or "BULLISH_SWEEP" in sweep):
+                should_close = True
+                why = f"Local Quant Reversal: {trend} / {sweep} against SELL position."
+            decisions.append({
+                "ticket": p["ticket"],
+                "action": "CLOSE" if should_close else "HOLD",
+                "reason": why,
+            })
+
+    # Execute CLOSE decisions if auto_execute=True
+    pos_map = {p["ticket"]: p for p in open_positions}
+    enriched: List[Dict[str, Any]] = []
+    for d in decisions:
+        tkt = int(d.get("ticket", 0))
+        act = str(d.get("action", "HOLD")).upper().strip()
+        rsn = str(d.get("reason", ""))
+        pos_info = pos_map.get(tkt, {})
+        closed = False
+        close_err = None
+        if act == "CLOSE" and req.auto_execute and tkt in pos_map:
+            c_res = bridge.close_position(tkt)
+            closed = bool(c_res.get("success"))
+            if not closed:
+                close_err = c_res.get("error")
+        enriched.append({
+            "ticket": tkt,
+            "action": act,
+            "reason": rsn,
+            "profit": pos_info.get("profit", 0.0),
+            "closed": closed,
+            "error": close_err,
+        })
+
+    return {"model": used_model, "decisions": enriched}
 
 
 @router.post("/gemini-trade")

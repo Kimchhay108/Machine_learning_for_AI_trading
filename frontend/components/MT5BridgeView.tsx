@@ -14,6 +14,7 @@ import {
   runGeminiMT5Trade,
   startMT5AutoTrader,
   stopMT5AutoTrader,
+  manageMT5PositionsWithGemini,
 } from '../lib/api';
 import {
   Activity,
@@ -66,6 +67,7 @@ export default function MT5BridgeView({
   // Gemini proposal & execution
   const [analyzing, setAnalyzing] = useState(false);
   const [executing, setExecuting] = useState(false);
+  const [reviewingPositions, setReviewingPositions] = useState(false);
   const [autoTrade, setAutoTrade] = useState(false);
   const [proposal, setProposal] = useState<any>(null);
   const [actionBanner, setActionBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -118,6 +120,7 @@ export default function MT5BridgeView({
           model: 'gemini-3.5-flash-lite',
           api_key: savedKey,
           interval_seconds: tradingMode === 'scalp' ? 20 : 60,
+          auto_close_enabled: true,
         });
         setAutoTrade(true);
         setActionBanner({
@@ -275,6 +278,36 @@ export default function MT5BridgeView({
       }
     } catch (e: any) {
       setActionBanner({ type: 'err', text: e.message });
+    }
+  };
+
+  const handleAIReviewPositions = async () => {
+    setReviewingPositions(true);
+    setActionBanner(null);
+    try {
+      const savedKey = typeof window !== 'undefined' ? localStorage.getItem('llm_key_gemini') || undefined : undefined;
+      const res = await manageMT5PositionsWithGemini({
+        model: 'gemini-3.5-flash-lite',
+        api_key: savedKey,
+        auto_execute: true,
+        trading_mode: tradingMode,
+      });
+      const decisions = res.decisions || [];
+      if (decisions.length === 0) {
+        setActionBanner({ type: 'ok', text: res.message || 'No open positions to review.' });
+      } else {
+        const closedCount = decisions.filter((d: any) => d.closed).length;
+        const summary = decisions.map((d: any) => `#${d.ticket}: ${d.action} (${d.reason})`).join(' | ');
+        setActionBanner({
+          type: 'ok',
+          text: `AI Position Review (${res.model})${closedCount > 0 ? ` — Closed ${closedCount} trade(s)` : ''}: ${summary}`,
+        });
+        refreshStatus();
+      }
+    } catch (e: any) {
+      setActionBanner({ type: 'err', text: e.message || 'AI position review failed' });
+    } finally {
+      setReviewingPositions(false);
     }
   };
 
@@ -612,7 +645,7 @@ export default function MT5BridgeView({
                   </span>
                 </span>
                 <span className="text-gray-400">
-                  Trades Executed: <strong className="text-white">{status.auto_trader.trades_executed}</strong>
+                  Opened: <strong className="text-white">{status.auto_trader.trades_executed}</strong> • AI Closed: <strong className="text-gold-300">{status.auto_trader.trades_closed || 0}</strong>
                 </span>
               </div>
               <div className="max-h-32 overflow-y-auto space-y-1">
@@ -694,18 +727,33 @@ export default function MT5BridgeView({
 
       {/* Open MT5 Positions Table */}
       <div className="bg-dark-900 border border-dark-700 rounded-xl p-5 space-y-3">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between flex-wrap gap-2">
           <h3 className="text-xs font-bold uppercase tracking-wider text-white flex items-center space-x-2">
             <ShieldCheck className="w-4 h-4 text-emerald-400" />
             <span>Open MT5 Positions ({positions.length})</span>
+            <span className="text-[10px] bg-emerald-950/60 border border-emerald-500/30 text-emerald-300 px-2 py-0.5 rounded-full font-mono">
+              AI Auto-Close Enabled
+            </span>
           </h3>
-          <button
-            onClick={refreshStatus}
-            className="text-[11px] text-gray-400 hover:text-white font-mono flex items-center space-x-1"
-          >
-            <RefreshCw className="w-3 h-3" />
-            <span>Refresh</span>
-          </button>
+          <div className="flex items-center space-x-2">
+            {positions.length > 0 && (
+              <button
+                onClick={handleAIReviewPositions}
+                disabled={reviewingPositions}
+                className="text-[11px] bg-blue-600/20 hover:bg-blue-600/40 border border-blue-500/40 text-blue-300 px-2.5 py-1 rounded-lg font-mono flex items-center space-x-1 transition"
+              >
+                <Bot className={`w-3.5 h-3.5 ${reviewingPositions ? 'animate-spin' : ''}`} />
+                <span>{reviewingPositions ? 'AI Reviewing...' : 'AI Review & Auto-Close'}</span>
+              </button>
+            )}
+            <button
+              onClick={refreshStatus}
+              className="text-[11px] text-gray-400 hover:text-white font-mono flex items-center space-x-1"
+            >
+              <RefreshCw className="w-3 h-3" />
+              <span>Refresh</span>
+            </button>
+          </div>
         </div>
 
         {positions.length === 0 ? (
