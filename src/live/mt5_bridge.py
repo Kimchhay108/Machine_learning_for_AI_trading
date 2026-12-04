@@ -220,6 +220,13 @@ class MT5Bridge:
             }
 
         with self._lock:
+            if self._connected:
+                try:
+                    mt5.shutdown()
+                except Exception:
+                    pass
+                self._connected = False
+
             init_kwargs: Dict[str, Any] = {}
             if terminal_path:
                 init_kwargs["path"] = terminal_path
