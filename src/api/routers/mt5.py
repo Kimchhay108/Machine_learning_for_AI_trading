@@ -1,5 +1,6 @@
 """MetaTrader 5 (MT5) Demo Bridge & Gemini AI Trade Execution Router."""
 
+import asyncio
 import json
 import os
 from datetime import datetime, timezone
@@ -14,6 +15,55 @@ from src.live.mt5_bridge import get_mt5_bridge
 
 logger = get_logger("api.mt5")
 router = APIRouter(prefix="/api/mt5", tags=["MT5 Demo Bridge"])
+
+
+# ============================================================================
+# Backend Autonomous AI Trader State (Runs independently of browser tab)
+# ============================================================================
+
+class AutoTraderState:
+    def __init__(self) -> None:
+        self.running: bool = False
+        self.task: Optional[asyncio.Task] = None
+        self.trading_mode: str = "scalp"
+        self.model: str = "gemini-3.5-flash-lite"
+        self.api_key: Optional[str] = None
+        self.interval_seconds: int = 20
+        self.last_check_at: Optional[str] = None
+        self.last_action: Optional[str] = None
+        self.trades_executed: int = 0
+        self.logs: List[Dict[str, Any]] = []
+
+    def add_log(self, status_type: str, message: str) -> None:
+        entry = {
+            "time": datetime.now(timezone.utc).strftime("%H:%M:%S UTC"),
+            "type": status_type,
+            "message": message,
+        }
+        self.logs.insert(0, entry)
+        self.logs = self.logs[:25]
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "running": self.running,
+            "trading_mode": self.trading_mode,
+            "model": self.model,
+            "interval_seconds": self.interval_seconds,
+            "last_check_at": self.last_check_at,
+            "last_action": self.last_action,
+            "trades_executed": self.trades_executed,
+            "logs": self.logs,
+        }
+
+
+_auto_trader = AutoTraderState()
+
+
+class AutoTraderStartRequest(BaseModel):
+    trading_mode: str = "scalp"
+    model: str = "gemini-3.5-flash-lite"
+    api_key: Optional[str] = None
+    interval_seconds: int = Field(default=20, ge=10, le=300)
 
 
 # ============================================================================
@@ -64,8 +114,101 @@ class GeminiTradeRequest(BaseModel):
 
 @router.get("/status")
 def mt5_status() -> Dict[str, Any]:
-    """Get MT5 connection status, account metrics, symbol tick, and open positions."""
-    return get_mt5_bridge().get_status()
+    """Get MT5 connection status, account metrics, symbol tick, open positions, and autonomous trader state."""
+    state = get_mt5_bridge().get_status()
+    state["auto_trader"] = _auto_trader.to_dict()
+    return state
+
+
+async def _autonomous_trade_loop() -> None:
+    """Background loop that continuously monitors MT5 and lets AI execute trades autonomously."""
+    logger.info(
+        f"Autonomous AI Trader STARTED (mode={_auto_trader.trading_mode}, interval={_auto_trader.interval_seconds}s)"
+    )
+    _auto_trader.add_log(
+        "info",
+        f"Autonomous AI Trader started ({_auto_trader.trading_mode.upper()} mode, every {_auto_trader.interval_seconds}s).",
+    )
+    while _auto_trader.running:
+        try:
+            bridge = get_mt5_bridge()
+            mt5_state = bridge.get_status()
+            _auto_trader.last_check_at = datetime.now(timezone.utc).strftime("%H:%M:%S UTC")
+
+            if not mt5_state.get("connected"):
+                _auto_trader.last_action = "WAITING_MT5"
+                _auto_trader.add_log("warn", "MT5 terminal disconnected — waiting for connection.")
+            else:
+                req = GeminiTradeRequest(
+                    model=_auto_trader.model,
+                    api_key=_auto_trader.api_key,
+                    auto_execute=True,
+                    trading_mode=_auto_trader.trading_mode,
+                    timeframe="M1" if _auto_trader.trading_mode == "scalp" else "M5",
+                )
+                result = await gemini_analyze_and_trade(req)
+                prop = result.get("proposal") or {}
+                exe = result.get("execution") or {}
+                action = prop.get("action", "HOLD")
+                conf = int((prop.get("confidence") or 0) * 100)
+                used_m = result.get("model", _auto_trader.model)
+
+                if exe.get("success"):
+                    _auto_trader.trades_executed += 1
+                    _auto_trader.last_action = f"EXECUTED {exe.get('direction')} #{exe.get('ticket')}"
+                    _auto_trader.add_log(
+                        "trade",
+                        f"[{used_m}] EXECUTED {exe.get('direction')} {exe.get('volume')} {exe.get('symbol')} @ ${exe.get('price')} (SL ${exe.get('sl')}, TP ${exe.get('tp')}) | Ticket #{exe.get('ticket')}",
+                    )
+                elif exe.get("skipped"):
+                    _auto_trader.last_action = f"{action} ({conf}%) - Skipped"
+                    _auto_trader.add_log(
+                        "skip",
+                        f"[{used_m}] {action} ({conf}%): {exe.get('reason')}",
+                    )
+                elif exe.get("error"):
+                    _auto_trader.last_action = "BLOCKED"
+                    _auto_trader.add_log("warn", f"Blocked: {exe.get('error')}")
+        except Exception as exc:
+            logger.warning(f"Autonomous AI Trader cycle error: {exc}")
+            _auto_trader.add_log("error", f"Cycle error: {str(exc)[:140]}")
+
+        await asyncio.sleep(_auto_trader.interval_seconds)
+
+    logger.info("Autonomous AI Trader STOPPED.")
+
+
+@router.post("/auto/start")
+async def start_auto_trader(req: AutoTraderStartRequest) -> Dict[str, Any]:
+    """Start the backend Autonomous AI Trader loop (runs even if browser tab is closed)."""
+    bridge = get_mt5_bridge()
+    mode = req.trading_mode.lower().strip()
+    if mode not in ("standard", "scalp"):
+        mode = "scalp"
+    bridge.risk_config.trading_mode = mode
+
+    _auto_trader.trading_mode = mode
+    _auto_trader.model = req.model or "gemini-3.5-flash-lite"
+    if req.api_key:
+        _auto_trader.api_key = req.api_key
+    _auto_trader.interval_seconds = req.interval_seconds
+
+    if not _auto_trader.running:
+        _auto_trader.running = True
+        _auto_trader.task = asyncio.create_task(_autonomous_trade_loop())
+
+    return {"started": True, "auto_trader": _auto_trader.to_dict()}
+
+
+@router.post("/auto/stop")
+async def stop_auto_trader() -> Dict[str, Any]:
+    """Stop the backend Autonomous AI Trader loop."""
+    _auto_trader.running = False
+    if _auto_trader.task and not _auto_trader.task.done():
+        _auto_trader.task.cancel()
+    _auto_trader.task = None
+    _auto_trader.add_log("info", "Autonomous AI Trader stopped by user.")
+    return {"stopped": True, "auto_trader": _auto_trader.to_dict()}
 
 
 @router.post("/connect")

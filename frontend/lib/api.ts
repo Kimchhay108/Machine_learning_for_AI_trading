@@ -745,6 +745,16 @@ export interface MT5StatusResponse {
     max_spread_points: number;
     min_confidence: number;
   };
+  auto_trader?: {
+    running: boolean;
+    trading_mode: string;
+    model: string;
+    interval_seconds: number;
+    last_check_at?: string | null;
+    last_action?: string | null;
+    trades_executed: number;
+    logs: { time: string; type: string; message: string }[];
+  };
 }
 
 export async function fetchMT5Status(): Promise<MT5StatusResponse> {
@@ -835,6 +845,27 @@ export async function runGeminiMT5Trade(payload: {
     const err = await res.json().catch(() => ({ detail: 'Gemini MT5 trade failed' }));
     throw new Error(err.detail || 'Gemini MT5 trade failed');
   }
+  return res.json();
+}
+
+export async function startMT5AutoTrader(payload: {
+  trading_mode: 'standard' | 'scalp';
+  model?: string;
+  api_key?: string;
+  interval_seconds?: number;
+}): Promise<any> {
+  const res = await fetch(`${API_BASE}/api/mt5/auto/start`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error('Failed to start Autonomous AI Trader');
+  return res.json();
+}
+
+export async function stopMT5AutoTrader(): Promise<any> {
+  const res = await fetch(`${API_BASE}/api/mt5/auto/stop`, { method: 'POST' });
+  if (!res.ok) throw new Error('Failed to stop Autonomous AI Trader');
   return res.json();
 }
 

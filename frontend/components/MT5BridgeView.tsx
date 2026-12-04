@@ -12,6 +12,8 @@ import {
   executeMT5Order,
   closeMT5Position,
   runGeminiMT5Trade,
+  startMT5AutoTrader,
+  stopMT5AutoTrader,
 } from '../lib/api';
 import {
   Activity,
@@ -90,6 +92,9 @@ export default function MT5BridgeView({
         setMinConfidence(s.risk_config.min_confidence);
         setDemoOnly(s.risk_config.demo_only);
       }
+      if (s.auto_trader) {
+        setAutoTrade(Boolean(s.auto_trader.running));
+      }
     } catch (err) {
       console.error('MT5 status error:', err);
     } finally {
@@ -99,71 +104,36 @@ export default function MT5BridgeView({
 
   useEffect(() => {
     refreshStatus();
-    const t = setInterval(refreshStatus, 5000);
+    const t = setInterval(refreshStatus, 4000);
     return () => clearInterval(t);
   }, []);
 
-  // Optional Demo Auto-Trade Loop (10s in 1m Scalp Mode, 60s in Standard Mode)
-  useEffect(() => {
-    if (autoTimerRef.current) {
-      clearInterval(autoTimerRef.current);
-      autoTimerRef.current = null;
-    }
-    if (!autoTrade || !status?.connected) {
-      setLastAutoStatus(null);
-      return;
-    }
-
-    const intervalMs = tradingMode === 'scalp' ? 20000 : 60000;
-
-    const runCycle = async () => {
-      if (autoRunningRef.current) return;
-      autoRunningRef.current = true;
-      const nowStr = new Date().toLocaleTimeString();
-      setLastAutoStatus(`[${nowStr}] Scanning M1 market with Gemini...`);
-      try {
-        const mkt = latestMarketRef.current;
+  const handleToggleAutoTrade = async (enable: boolean) => {
+    setActionBanner(null);
+    try {
+      if (enable) {
         const savedKey = typeof window !== 'undefined' ? localStorage.getItem('llm_key_gemini') || undefined : undefined;
-        const res = await runGeminiMT5Trade({
+        await startMT5AutoTrader({
+          trading_mode: tradingMode,
           model: 'gemini-3.5-flash-lite',
           api_key: savedKey,
-          auto_execute: true,
-          trading_mode: tradingMode,
-          current_price: mkt.currentPrice || undefined,
-          timeframe: tradingMode === 'scalp' ? 'M1' : mkt.timeframe,
-          market_regime: mkt.prediction?.market_regime,
-          model_e_direction: mkt.prediction?.direction,
-          model_e_confidence: mkt.prediction?.confidence,
-          recent_candles: mkt.candles.slice(-8),
+          interval_seconds: tradingMode === 'scalp' ? 20 : 60,
         });
-        setProposal(res.proposal);
-        if (res.execution?.success) {
-          const msg = `${tradingMode === 'scalp' ? '⚡ 1m Scalp' : 'Auto-Trade'} Executed: ${res.execution.direction} ${res.execution.volume} ${res.execution.symbol} @ $${res.execution.price} (Ticket #${res.execution.ticket})`;
-          setActionBanner({ type: 'ok', text: msg });
-          setLastAutoStatus(`[${nowStr}] ${msg}`);
-          refreshStatus();
-        } else if (res.execution?.skipped) {
-          setLastAutoStatus(`[${nowStr}] Checked: ${res.proposal?.action} (${Math.round((res.proposal?.confidence || 0) * 100)}%) — ${res.execution.reason}`);
-        } else if (res.execution?.error) {
-          setActionBanner({ type: 'err', text: res.execution.error });
-          setLastAutoStatus(`[${nowStr}] Blocked: ${res.execution.error}`);
-        }
-      } catch (e: any) {
-        const errMsg = e.message || 'Auto-trade cycle error';
-        setActionBanner({ type: 'err', text: errMsg });
-        setLastAutoStatus(`[${nowStr}] Error: ${errMsg}`);
-      } finally {
-        autoRunningRef.current = false;
+        setAutoTrade(true);
+        setActionBanner({
+          type: 'ok',
+          text: `🤖 Autonomous AI Trader STARTED (${tradingMode === 'scalp' ? '1m Scalp • 20s' : 'Standard • 60s'}). Running 24/7 on backend!`,
+        });
+      } else {
+        await stopMT5AutoTrader();
+        setAutoTrade(false);
+        setActionBanner({ type: 'ok', text: 'Autonomous AI Trader stopped.' });
       }
-    };
-
-    // Run immediately on toggle, then repeat on interval
-    runCycle();
-    autoTimerRef.current = setInterval(runCycle, intervalMs);
-    return () => {
-      if (autoTimerRef.current) clearInterval(autoTimerRef.current);
-    };
-  }, [autoTrade, tradingMode, status?.connected]);
+      refreshStatus();
+    } catch (e: any) {
+      setActionBanner({ type: 'err', text: e.message || 'Failed to toggle Autonomous AI Trader' });
+    }
+  };
 
   const handleConnect = async () => {
     setConnecting(true);
@@ -505,15 +475,15 @@ export default function MT5BridgeView({
                 type="checkbox"
                 checked={autoTrade}
                 disabled={!status?.connected}
-                onChange={(e) => setAutoTrade(e.target.checked)}
+                onChange={(e) => handleToggleAutoTrade(e.target.checked)}
                 className="rounded bg-dark-750 border-dark-600 text-emerald-500"
               />
               <span className={autoTrade ? 'text-emerald-400 font-bold' : 'text-gray-400'}>
                 {autoTrade
                   ? tradingMode === 'scalp'
-                    ? '⚡ 1m Scalp Auto-Trade ON (20s)'
-                    : '● Demo Auto-Trade ON (60s)'
-                  : 'Auto-Trade OFF'}
+                    ? '⚡ Autonomous 1m Scalp ON (20s)'
+                    : '● Autonomous Trade ON (60s)'
+                  : 'Autonomous AI OFF'}
               </span>
             </label>
           </div>
@@ -629,11 +599,38 @@ export default function MT5BridgeView({
             </button>
           </div>
 
-          {/* Gemini Structured Proposal Output */}
-          {lastAutoStatus && (
-            <div className="bg-dark-950 border border-emerald-500/30 rounded-lg px-3 py-2 text-[11px] font-mono text-emerald-300 flex items-center space-x-2">
-              <Activity className="w-3.5 h-3.5 text-emerald-400 animate-pulse shrink-0" />
-              <span>{lastAutoStatus}</span>
+          {/* Backend Autonomous AI Execution Log */}
+          {status?.auto_trader && (status.auto_trader.running || status.auto_trader.logs.length > 0) && (
+            <div className="bg-dark-950 border border-emerald-500/30 rounded-xl p-3 space-y-2 text-[11px] font-mono">
+              <div className="flex items-center justify-between text-emerald-300 border-b border-dark-800 pb-1.5">
+                <span className="flex items-center space-x-2 font-bold">
+                  <Activity className={`w-3.5 h-3.5 ${status.auto_trader.running ? 'text-emerald-400 animate-pulse' : 'text-gray-400'}`} />
+                  <span>
+                    {status.auto_trader.running
+                      ? `AUTONOMOUS AI RUNNING (${status.auto_trader.trading_mode.toUpperCase()} • ${status.auto_trader.interval_seconds}s)`
+                      : 'AUTONOMOUS AI LOG (STOPPED)'}
+                  </span>
+                </span>
+                <span className="text-gray-400">
+                  Trades Executed: <strong className="text-white">{status.auto_trader.trades_executed}</strong>
+                </span>
+              </div>
+              <div className="max-h-32 overflow-y-auto space-y-1">
+                {status.auto_trader.logs.slice(0, 8).map((log, i) => (
+                  <div
+                    key={i}
+                    className={`${
+                      log.type === 'trade'
+                        ? 'text-emerald-300 font-bold'
+                        : log.type === 'error' || log.type === 'warn'
+                        ? 'text-amber-300'
+                        : 'text-gray-400'
+                    }`}
+                  >
+                    <span className="text-gray-500">[{log.time}]</span> {log.message}
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 
