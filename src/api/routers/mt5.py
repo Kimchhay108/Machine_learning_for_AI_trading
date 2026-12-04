@@ -36,9 +36,7 @@ class AutoTraderState:
         self.last_action: Optional[str] = None
         self.trades_executed: int = 0
         self.trades_closed: int = 0
-        self.last_trade_closed_ts: float = 0.0
         self.prev_open_count: int = 0
-        self.cooldown_seconds: int = 120
         self.logs: List[Dict[str, Any]] = []
 
     def add_log(self, status_type: str, message: str) -> None:
@@ -211,10 +209,8 @@ async def _autonomous_trade_loop() -> None:
             else:
                 all_open = bridge.get_all_accounts_positions()
 
-                # Detect if a trade closed (via TP/SL) since last check -> trigger 2m cooldown & sync journal
+                # Detect if a trade closed (via TP/SL) since last check -> sync journal
                 if len(all_open) < _auto_trader.prev_open_count:
-                    _auto_trader.last_trade_closed_ts = time.time()
-                    _auto_trader.add_log("info", "Trade closed (TP/SL). Starting 2-minute anti-overtrade cooldown.")
                     try:
                         deals = bridge.get_all_accounts_closed_deals(hours=24)
                         synced = get_trade_journal().sync_from_closed_deals(deals)
@@ -259,22 +255,13 @@ async def _autonomous_trade_loop() -> None:
                     for d in mgr_res.get("decisions") or []:
                         if d.get("closed"):
                             _auto_trader.trades_closed += 1
-                            _auto_trader.last_trade_closed_ts = time.time()
                             _auto_trader.last_action = f"CLOSED #{d.get('ticket')}"
                             _auto_trader.add_log(
                                 "trade",
                                 f"[{mgr_res.get('model')}] AI CLOSED #{d.get('ticket')} (P&L ${d.get('profit', 0):+.2f}) — {d.get('reason')}",
                             )
 
-                # 3. Cooldown check before opening new entries (prevents chop re-entries)
-                since_close = time.time() - _auto_trader.last_trade_closed_ts
-                if _auto_trader.last_trade_closed_ts > 0 and since_close < _auto_trader.cooldown_seconds:
-                    rem = int(_auto_trader.cooldown_seconds - since_close)
-                    _auto_trader.last_action = f"COOLDOWN ({rem}s)"
-                    await asyncio.sleep(_auto_trader.interval_seconds)
-                    continue
-
-                # 4. Check for new entry if slot available
+                # 3. Check for new entry if slot available
                 req = GeminiTradeRequest(
                     model=_auto_trader.model,
                     api_key=_auto_trader.api_key,
