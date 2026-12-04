@@ -53,6 +53,7 @@ coverage.xml
 # Environment Variables
 .env
 .env.local
+data/paper/mt5_accounts.json
 
 # OS
 .DS_Store

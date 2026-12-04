@@ -119,10 +119,56 @@ class GeminiTradeRequest(BaseModel):
 
 @router.get("/status")
 def mt5_status() -> Dict[str, Any]:
-    """Get MT5 connection status, account metrics, symbol tick, open positions, and autonomous trader state."""
-    state = get_mt5_bridge().get_status()
+    """Get MT5 connection status, account metrics, symbol tick, open positions, accounts list, and autonomous trader state."""
+    bridge = get_mt5_bridge()
+    state = bridge.get_status()
+    state["accounts"] = bridge.list_accounts()
     state["auto_trader"] = _auto_trader.to_dict()
     return state
+
+
+class MT5AccountCreateRequest(BaseModel):
+    label: str = Field(..., min_length=1)
+    login: int
+    password: str = ""
+    server: str = Field(..., min_length=1)
+    terminal_path: Optional[str] = None
+    enabled: bool = True
+
+
+class MT5AccountToggleRequest(BaseModel):
+    enabled: bool
+
+
+@router.get("/accounts")
+def list_mt5_accounts() -> Dict[str, Any]:
+    """List saved MT5 account profiles."""
+    return {"accounts": get_mt5_bridge().list_accounts()}
+
+
+@router.post("/accounts")
+def add_mt5_account(req: MT5AccountCreateRequest) -> Dict[str, Any]:
+    """Add or update an MT5 account profile for multi-account execution."""
+    return get_mt5_bridge().add_account(
+        label=req.label,
+        login=req.login,
+        password=req.password,
+        server=req.server,
+        terminal_path=req.terminal_path,
+        enabled=req.enabled,
+    )
+
+
+@router.post("/accounts/{account_id}/toggle")
+def toggle_mt5_account(account_id: str, req: MT5AccountToggleRequest) -> Dict[str, Any]:
+    """Enable or disable an MT5 account profile."""
+    return get_mt5_bridge().toggle_account(account_id, req.enabled)
+
+
+@router.delete("/accounts/{account_id}")
+def delete_mt5_account(account_id: str) -> Dict[str, Any]:
+    """Remove an MT5 account profile."""
+    return get_mt5_bridge().remove_account(account_id)
 
 
 async def _autonomous_trade_loop() -> None:
@@ -180,12 +226,17 @@ async def _autonomous_trade_loop() -> None:
                 used_m = result.get("model", _auto_trader.model)
 
                 if exe.get("success"):
-                    _auto_trader.trades_executed += 1
-                    _auto_trader.last_action = f"EXECUTED {exe.get('direction')} #{exe.get('ticket')}"
-                    _auto_trader.add_log(
-                        "trade",
-                        f"[{used_m}] EXECUTED {exe.get('direction')} {exe.get('volume')} {exe.get('symbol')} @ ${exe.get('price')} (SL ${exe.get('sl')}, TP ${exe.get('tp')}) | Ticket #{exe.get('ticket')}",
-                    )
+                    acct_results = exe.get("accounts_results") or [exe]
+                    for ar in acct_results:
+                        if ar.get("success"):
+                            _auto_trader.trades_executed += 1
+                            _auto_trader.last_action = f"EXECUTED {ar.get('direction')} #{ar.get('ticket')}"
+                            _auto_trader.add_log(
+                                "trade",
+                                f"[{used_m}] [{ar.get('account_label', 'MT5')}] EXECUTED {ar.get('direction')} {ar.get('volume')} {ar.get('symbol')} @ ${ar.get('price')} (SL ${ar.get('sl')}, TP ${ar.get('tp')}) | Ticket #{ar.get('ticket')}",
+                            )
+                        elif ar.get("error"):
+                            _auto_trader.add_log("warn", f"[{ar.get('account_label', 'MT5')}] {ar.get('error')}")
                 elif exe.get("skipped"):
                     _auto_trader.last_action = f"{action} ({conf}%) - Skipped"
                     _auto_trader.add_log(
@@ -378,7 +429,7 @@ async def gemini_manage_open_positions(req: GeminiManageRequest) -> Dict[str, An
     if not mt5_state.get("connected"):
         return {"model": req.model, "decisions": [], "message": "MT5 not connected."}
 
-    open_positions = mt5_state.get("open_positions") or []
+    open_positions = bridge.get_all_accounts_positions()
     if not open_positions:
         return {"model": req.model, "decisions": [], "message": "No open positions to review."}
 
@@ -495,7 +546,7 @@ RULES:
         closed = False
         close_err = None
         if act == "CLOSE" and req.auto_execute and tkt in pos_map:
-            c_res = bridge.close_position(tkt)
+            c_res = bridge.close_position_on_account(tkt, account_id=pos_info.get("account_id"))
             closed = bool(c_res.get("success"))
             if not closed:
                 close_err = c_res.get("error")
@@ -767,13 +818,20 @@ RECENT CANDLES (oldest to newest):
                 "reason": f"Confidence {int(confidence*100)}% < Risk Guard minimum {int(bridge.risk_config.min_confidence*100)}%.",
             }
         else:
-            execution_result = bridge.execute_market_order(
+            acct_results = bridge.execute_order_all_accounts(
                 direction=action,
                 stop_loss=sl,
                 take_profit=tp,
-                volume=suggested_lots,
+                confidence=confidence,
                 comment=f"Gemini {'Scalp' if is_scalp else 'Std'} {int(confidence*100)}%",
             )
+            first_ok = next((r for r in acct_results if r.get("success")), None)
+            if first_ok:
+                execution_result = dict(first_ok)
+                execution_result["accounts_results"] = acct_results
+            else:
+                execution_result = dict(acct_results[0]) if acct_results else {"success": False, "error": "No accounts executed."}
+                execution_result["accounts_results"] = acct_results
 
     return {
         "model": clean_model,

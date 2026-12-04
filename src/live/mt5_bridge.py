@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, asdict
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from src.core.config import settings
 from src.core.logger import get_logger
 
 logger = get_logger("live.mt5_bridge")
@@ -45,6 +48,21 @@ class RiskGuardConfig:
     magic_number: int = 20261204
 
 
+@dataclass
+class MT5AccountProfile:
+    id: str
+    label: str
+    login: int
+    password: str
+    server: str
+    terminal_path: Optional[str] = None
+    enabled: bool = True
+    last_balance: Optional[float] = None
+    last_equity: Optional[float] = None
+    last_trade_mode: Optional[str] = None
+    last_status: Optional[str] = None
+
+
 class MT5Bridge:
     """Thread-safe wrapper around the official MetaTrader5 Windows IPC library."""
 
@@ -54,6 +72,135 @@ class MT5Bridge:
         self._symbol: Optional[str] = None
         self._last_error: Optional[str] = None
         self.risk_config = RiskGuardConfig()
+        self._accounts_file: Path = settings.PAPER_DIR / "mt5_accounts.json"
+        self._accounts: List[MT5AccountProfile] = []
+        self._load_accounts()
+
+    def _load_accounts(self) -> None:
+        if not self._accounts_file.exists():
+            return
+        try:
+            raw = json.loads(self._accounts_file.read_text(encoding="utf-8"))
+            self._accounts = [MT5AccountProfile(**item) for item in raw]
+        except Exception as e:
+            logger.warning(f"Could not load MT5 accounts: {e}")
+
+    def _save_accounts(self) -> None:
+        try:
+            self._accounts_file.parent.mkdir(parents=True, exist_ok=True)
+            self._accounts_file.write_text(
+                json.dumps([asdict(a) for a in self._accounts], indent=2),
+                encoding="utf-8",
+            )
+        except Exception as e:
+            logger.warning(f"Could not save MT5 accounts: {e}")
+
+    def list_accounts(self) -> List[Dict[str, Any]]:
+        """Return saved MT5 account profiles with passwords masked."""
+        with self._lock:
+            out = []
+            for a in self._accounts:
+                d = asdict(a)
+                d["password"] = "********" if a.password else ""
+                out.append(d)
+            return out
+
+    def add_account(
+        self,
+        label: str,
+        login: int,
+        password: str,
+        server: str,
+        terminal_path: Optional[str] = None,
+        enabled: bool = True,
+    ) -> Dict[str, Any]:
+        with self._lock:
+            acc_id = f"acc-{int(login)}"
+            existing = next((a for a in self._accounts if a.id == acc_id), None)
+            if existing:
+                existing.label = label.strip() or existing.label
+                if password:
+                    existing.password = password
+                existing.server = server.strip()
+                existing.terminal_path = terminal_path.strip() if terminal_path else None
+                existing.enabled = enabled
+            else:
+                self._accounts.append(
+                    MT5AccountProfile(
+                        id=acc_id,
+                        label=label.strip() or f"MT5 #{login}",
+                        login=int(login),
+                        password=password,
+                        server=server.strip(),
+                        terminal_path=terminal_path.strip() if terminal_path else None,
+                        enabled=enabled,
+                    )
+                )
+            self._save_accounts()
+            return {"saved": True, "accounts": [
+                {**asdict(a), "password": "********" if a.password else ""} for a in self._accounts
+            ]}
+
+    def toggle_account(self, account_id: str, enabled: bool) -> Dict[str, Any]:
+        with self._lock:
+            for a in self._accounts:
+                if a.id == account_id:
+                    a.enabled = enabled
+                    self._save_accounts()
+                    return {"updated": True, "id": account_id, "enabled": enabled}
+            return {"updated": False, "error": "Account not found"}
+
+    def remove_account(self, account_id: str) -> Dict[str, Any]:
+        with self._lock:
+            before = len(self._accounts)
+            self._accounts = [a for a in self._accounts if a.id != account_id]
+            self._save_accounts()
+            return {"removed": len(self._accounts) < before, "id": account_id}
+
+    def get_enabled_accounts(self) -> List[MT5AccountProfile]:
+        with self._lock:
+            return [a for a in self._accounts if a.enabled]
+
+    def _switch_to_account_unlocked(self, acc: MT5AccountProfile) -> Optional[str]:
+        """Switch MT5 IPC connection to a specific saved account profile. Returns error string or None."""
+        if not MT5_PACKAGE_AVAILABLE:
+            return "MetaTrader5 package not installed."
+        try:
+            mt5.shutdown()
+        except Exception:
+            pass
+
+        init_kwargs: Dict[str, Any] = {
+            "login": int(acc.login),
+            "password": acc.password,
+            "server": acc.server,
+        }
+        if acc.terminal_path:
+            init_kwargs["path"] = acc.terminal_path
+
+        ok = mt5.initialize(**init_kwargs)
+        if not ok:
+            err = f"Login failed for {acc.label} (#{acc.login}): {mt5.last_error()}"
+            acc.last_status = err
+            return err
+
+        acct = mt5.account_info()
+        if not acct:
+            err = f"Account info unavailable for {acc.label} (#{acc.login})"
+            acc.last_status = err
+            return err
+
+        acc.last_balance = round(float(acct.balance), 2)
+        acc.last_equity = round(float(acct.equity), 2)
+        acc.last_trade_mode = (
+            "DEMO"
+            if acct.trade_mode == mt5.ACCOUNT_TRADE_MODE_DEMO
+            else ("CONTEST" if acct.trade_mode == mt5.ACCOUNT_TRADE_MODE_CONTEST else "REAL")
+        )
+        acc.last_status = "OK"
+        self._connected = True
+        self._symbol = self._detect_gold_symbol()
+        return None
 
     def connect(
         self,
@@ -528,6 +675,105 @@ class MT5Bridge:
                     "volume": int(r["tick_volume"]),
                 })
             return out
+
+    def execute_order_all_accounts(
+        self,
+        direction: str,
+        stop_loss: float,
+        take_profit: float,
+        confidence: float = 0.75,
+        comment: str = "Gemini AI",
+    ) -> List[Dict[str, Any]]:
+        """Execute a trade across all enabled MT5 accounts (or the currently attached terminal if none saved)."""
+        enabled = self.get_enabled_accounts()
+        if not enabled:
+            sl_dist = 2.5
+            status = self.get_status()
+            tick = status.get("symbol_tick") or {}
+            ref = tick.get("ask") if direction.upper() == "BUY" else tick.get("bid")
+            if ref and stop_loss > 0:
+                sl_dist = abs(float(ref) - stop_loss)
+            lots = self.calculate_safe_lot_size(sl_dist, confidence=confidence, direction=direction)
+            res = self.execute_market_order(
+                direction=direction,
+                stop_loss=stop_loss,
+                take_profit=take_profit,
+                volume=lots,
+                comment=comment,
+            )
+            acct = status.get("account") or {}
+            res["account_label"] = acct.get("name") or "Active Terminal"
+            res["login"] = acct.get("login")
+            return [res]
+
+        results: List[Dict[str, Any]] = []
+        for acc in enabled:
+            with self._lock:
+                err = self._switch_to_account_unlocked(acc)
+            if err:
+                results.append({"account_id": acc.id, "account_label": acc.label, "login": acc.login, "success": False, "error": err})
+                continue
+
+            status = self.get_status()
+            tick = status.get("symbol_tick") or {}
+            ref = tick.get("ask") if direction.upper() == "BUY" else tick.get("bid")
+            sl_dist = abs(float(ref) - stop_loss) if (ref and stop_loss > 0) else 2.5
+            lots = self.calculate_safe_lot_size(sl_dist, confidence=confidence, direction=direction)
+            res = self.execute_market_order(
+                direction=direction,
+                stop_loss=stop_loss,
+                take_profit=take_profit,
+                volume=lots,
+                comment=comment,
+            )
+            res["account_id"] = acc.id
+            res["account_label"] = acc.label
+            res["login"] = acc.login
+            results.append(res)
+
+        with self._lock:
+            self._save_accounts()
+        return results
+
+    def close_position_on_account(self, ticket: int, account_id: Optional[str] = None) -> Dict[str, Any]:
+        """Close a ticket, switching to account_id first if provided."""
+        if account_id:
+            acc = next((a for a in self.get_enabled_accounts() if a.id == account_id), None)
+            if acc:
+                with self._lock:
+                    err = self._switch_to_account_unlocked(acc)
+                if err:
+                    return {"success": False, "error": err}
+        return self.close_position(ticket)
+
+    def get_all_accounts_positions(self) -> List[Dict[str, Any]]:
+        """Gather open positions across all enabled accounts (or current terminal if none saved)."""
+        enabled = self.get_enabled_accounts()
+        if not enabled:
+            st = self.get_status()
+            pos = st.get("open_positions") or []
+            acct = st.get("account") or {}
+            for p in pos:
+                p["account_id"] = None
+                p["account_label"] = acct.get("name") or "Active Terminal"
+                p["login"] = acct.get("login")
+            return pos
+
+        all_pos: List[Dict[str, Any]] = []
+        for acc in enabled:
+            with self._lock:
+                err = self._switch_to_account_unlocked(acc)
+            if err:
+                continue
+            st = self.get_status()
+            for p in (st.get("open_positions") or []):
+                p["account_id"] = acc.id
+                p["account_label"] = acc.label
+                p["login"] = acc.login
+                all_pos.append(p)
+        with self._lock:
+            self._save_accounts()
+        return all_pos
 
 
 _mt5_bridge: Optional[MT5Bridge] = None

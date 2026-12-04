@@ -745,6 +745,18 @@ export interface MT5StatusResponse {
     max_spread_points: number;
     min_confidence: number;
   };
+  accounts?: {
+    id: string;
+    label: string;
+    login: number;
+    server: string;
+    terminal_path?: string | null;
+    enabled: boolean;
+    last_balance?: number | null;
+    last_equity?: number | null;
+    last_trade_mode?: string | null;
+    last_status?: string | null;
+  }[];
   auto_trader?: {
     running: boolean;
     trading_mode: string;
@@ -878,6 +890,39 @@ export async function manageMT5PositionsWithGemini(payload: {
     body: JSON.stringify(payload),
   });
   if (!res.ok) throw new Error('Gemini position review failed');
+  return res.json();
+}
+
+export async function addMT5Account(payload: {
+  label: string;
+  login: number;
+  password: string;
+  server: string;
+  terminal_path?: string;
+  enabled?: boolean;
+}): Promise<any> {
+  const res = await fetch(`${API_BASE}/api/mt5/accounts`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error('Failed to save MT5 account');
+  return res.json();
+}
+
+export async function toggleMT5Account(accountId: string, enabled: boolean): Promise<any> {
+  const res = await fetch(`${API_BASE}/api/mt5/accounts/${accountId}/toggle`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled }),
+  });
+  if (!res.ok) throw new Error('Failed to toggle MT5 account');
+  return res.json();
+}
+
+export async function deleteMT5Account(accountId: string): Promise<any> {
+  const res = await fetch(`${API_BASE}/api/mt5/accounts/${accountId}`, { method: 'DELETE' });
+  if (!res.ok) throw new Error('Failed to delete MT5 account');
   return res.json();
 }
 

@@ -15,6 +15,9 @@ import {
   startMT5AutoTrader,
   stopMT5AutoTrader,
   manageMT5PositionsWithGemini,
+  addMT5Account,
+  toggleMT5Account,
+  deleteMT5Account,
 } from '../lib/api';
 import {
   Activity,
@@ -69,6 +72,14 @@ export default function MT5BridgeView({
   const [executing, setExecuting] = useState(false);
   const [reviewingPositions, setReviewingPositions] = useState(false);
   const [autoTrade, setAutoTrade] = useState(false);
+
+  // Multi-account form state
+  const [accLabel, setAccLabel] = useState('');
+  const [accLogin, setAccLogin] = useState('');
+  const [accPassword, setAccPassword] = useState('');
+  const [accServer, setAccServer] = useState('');
+  const [accPath, setAccPath] = useState('');
+  const [savingAcc, setSavingAcc] = useState(false);
   const [proposal, setProposal] = useState<any>(null);
   const [actionBanner, setActionBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [lastAutoStatus, setLastAutoStatus] = useState<string | null>(null);
@@ -309,6 +320,45 @@ export default function MT5BridgeView({
     } finally {
       setReviewingPositions(false);
     }
+  };
+
+  const handleAddAccount = async () => {
+    if (!accLogin.trim() || !accServer.trim()) {
+      setActionBanner({ type: 'err', text: 'Login ID and Broker Server are required.' });
+      return;
+    }
+    setSavingAcc(true);
+    try {
+      await addMT5Account({
+        label: accLabel.trim() || `MT5 #${accLogin.trim()}`,
+        login: Number(accLogin.trim()),
+        password: accPassword,
+        server: accServer.trim(),
+        terminal_path: accPath.trim() || undefined,
+        enabled: true,
+      });
+      setAccLabel('');
+      setAccLogin('');
+      setAccPassword('');
+      setAccServer('');
+      setAccPath('');
+      setActionBanner({ type: 'ok', text: 'MT5 account added for multi-account execution!' });
+      refreshStatus();
+    } catch (e: any) {
+      setActionBanner({ type: 'err', text: e.message || 'Failed to add account' });
+    } finally {
+      setSavingAcc(false);
+    }
+  };
+
+  const handleToggleAccount = async (id: string, enabled: boolean) => {
+    await toggleMT5Account(id, enabled);
+    refreshStatus();
+  };
+
+  const handleDeleteAccount = async (id: string) => {
+    await deleteMT5Account(id);
+    refreshStatus();
   };
 
   if (loading && !status) {
@@ -805,6 +855,118 @@ export default function MT5BridgeView({
                 ))}
               </tbody>
             </table>
+          </div>
+        )}
+      </div>
+
+      {/* Multi-Account Broadcast Manager */}
+      <div className="bg-dark-900 border border-dark-700 rounded-xl p-5 space-y-4">
+        <div className="flex items-center justify-between flex-wrap gap-2 border-b border-dark-700 pb-3">
+          <div>
+            <h3 className="text-xs font-bold uppercase tracking-wider text-white flex items-center space-x-2">
+              <Plug className="w-4 h-4 text-gold-400" />
+              <span>Multi-Account Broadcast Manager</span>
+            </h3>
+            <span className="text-[11px] text-gray-400 font-mono">
+              Add multiple MT5 Demo accounts to broadcast Gemini trades &amp; auto-close across all enabled accounts with per-account lot sizing.
+            </span>
+          </div>
+          <span className="text-[10px] font-mono font-bold px-2.5 py-1 rounded-full bg-dark-850 border border-dark-700 text-gold-300">
+            {(status?.accounts || []).filter((a) => a.enabled).length > 0
+              ? `Broadcasting to ${(status?.accounts || []).filter((a) => a.enabled).length} Account(s)`
+              : 'Single Active Terminal Mode'}
+          </span>
+        </div>
+
+        {/* Add Account Form */}
+        <div className="grid grid-cols-1 sm:grid-cols-6 gap-2 text-xs">
+          <input
+            type="text"
+            value={accLabel}
+            onChange={(e) => setAccLabel(e.target.value)}
+            placeholder="Label (e.g. Exness Demo 2)"
+            className="bg-dark-800 border border-dark-700 rounded-lg px-2.5 py-2 font-mono text-white placeholder-gray-500"
+          />
+          <input
+            type="text"
+            value={accLogin}
+            onChange={(e) => setAccLogin(e.target.value)}
+            placeholder="Login ID"
+            className="bg-dark-800 border border-dark-700 rounded-lg px-2.5 py-2 font-mono text-white placeholder-gray-500"
+          />
+          <input
+            type="password"
+            value={accPassword}
+            onChange={(e) => setAccPassword(e.target.value)}
+            placeholder="Password"
+            className="bg-dark-800 border border-dark-700 rounded-lg px-2.5 py-2 font-mono text-white placeholder-gray-500"
+          />
+          <input
+            type="text"
+            value={accServer}
+            onChange={(e) => setAccServer(e.target.value)}
+            placeholder="Server (e.g. Exness-MT5Trial6)"
+            className="bg-dark-800 border border-dark-700 rounded-lg px-2.5 py-2 font-mono text-white placeholder-gray-500"
+          />
+          <input
+            type="text"
+            value={accPath}
+            onChange={(e) => setAccPath(e.target.value)}
+            placeholder="terminal64.exe path (optional)"
+            className="bg-dark-800 border border-dark-700 rounded-lg px-2.5 py-2 font-mono text-white placeholder-gray-500"
+          />
+          <button
+            onClick={handleAddAccount}
+            disabled={savingAcc}
+            className="bg-gold-500 hover:bg-gold-400 text-black font-bold rounded-lg px-3 py-2 text-xs uppercase tracking-wider transition"
+          >
+            {savingAcc ? 'Saving...' : '+ Add Account'}
+          </button>
+        </div>
+
+        {/* Saved Accounts List */}
+        {(status?.accounts || []).length > 0 && (
+          <div className="space-y-2">
+            {(status?.accounts || []).map((acc) => (
+              <div
+                key={acc.id}
+                className="bg-dark-850 border border-dark-750 rounded-lg px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-mono"
+              >
+                <div className="flex items-center space-x-3">
+                  <input
+                    type="checkbox"
+                    checked={acc.enabled}
+                    onChange={(e) => handleToggleAccount(acc.id, e.target.checked)}
+                    className="rounded bg-dark-750 border-dark-600 text-emerald-500"
+                  />
+                  <div>
+                    <span className="font-bold text-white">{acc.label}</span>
+                    <span className="text-gray-400 ml-2">#{acc.login} @ {acc.server}</span>
+                    {acc.last_trade_mode && (
+                      <span className={`ml-2 text-[10px] px-1.5 py-0.2 rounded ${acc.last_trade_mode === 'DEMO' ? 'bg-emerald-950 text-emerald-300' : 'bg-red-950 text-red-300'}`}>
+                        {acc.last_trade_mode}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="flex items-center space-x-3">
+                  {acc.last_balance !== null && acc.last_balance !== undefined && (
+                    <span className="text-gold-300">Bal: ${acc.last_balance.toLocaleString()}</span>
+                  )}
+                  {acc.last_status && (
+                    <span className={`text-[10px] ${acc.last_status === 'OK' ? 'text-emerald-400' : 'text-amber-300'}`}>
+                      {acc.last_status}
+                    </span>
+                  )}
+                  <button
+                    onClick={() => handleDeleteAccount(acc.id)}
+                    className="text-red-400 hover:text-red-300 text-[11px] px-2 py-0.5 rounded bg-red-950/40 border border-red-500/30"
+                  >
+                    Remove
+                  </button>
+                </div>
+              </div>
+            ))}
           </div>
         )}
       </div>
