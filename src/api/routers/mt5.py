@@ -127,7 +127,7 @@ def mt5_status() -> Dict[str, Any]:
     state = bridge.get_status()
     if state.get("connected"):
         try:
-            state["open_positions"] = bridge.get_all_accounts_positions()
+            state["open_positions"] = bridge.get_all_accounts_positions(allow_switch=False)
         except Exception as exc:
             logger.warning(f"Failed to aggregate multi-account positions: {exc}")
     state["accounts"] = bridge.list_accounts()

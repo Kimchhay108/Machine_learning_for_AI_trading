@@ -177,6 +177,7 @@ class MT5Bridge:
             "login": int(acc.login),
             "password": acc.password,
             "server": acc.server,
+            "timeout": 6000,
         }
         if acc.terminal_path:
             init_kwargs["path"] = acc.terminal_path
@@ -227,7 +228,7 @@ class MT5Bridge:
                     pass
                 self._connected = False
 
-            init_kwargs: Dict[str, Any] = {}
+            init_kwargs: Dict[str, Any] = {"timeout": 6000}
             if terminal_path:
                 init_kwargs["path"] = terminal_path
             if login:
@@ -237,7 +238,7 @@ class MT5Bridge:
             if server:
                 init_kwargs["server"] = server
 
-            ok = mt5.initialize(**init_kwargs) if init_kwargs else mt5.initialize()
+            ok = mt5.initialize(**init_kwargs)
             if not ok:
                 err = mt5.last_error()
                 self._connected = False
@@ -920,7 +921,7 @@ class MT5Bridge:
                     return {"success": False, "error": err}
         return self.close_position(ticket)
 
-    def get_all_accounts_positions(self) -> List[Dict[str, Any]]:
+    def get_all_accounts_positions(self, allow_switch: bool = False) -> List[Dict[str, Any]]:
         """Gather open positions across BOTH the Main Connected Terminal and all enabled multi-accounts."""
         all_pos: List[Dict[str, Any]] = []
         seen_tickets = set()
@@ -961,6 +962,9 @@ class MT5Bridge:
                         if p["ticket"] not in seen_tickets:
                             all_pos.append(p)
                             seen_tickets.add(p["ticket"])
+                continue
+
+            if not allow_switch:
                 continue
 
             with self._lock:
