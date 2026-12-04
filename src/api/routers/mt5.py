@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from src.api.routers.chat import _resolve_gemini_api_key
 from src.core.logger import get_logger
 from src.live.mt5_bridge import get_mt5_bridge
+from src.live.trade_journal import get_trade_journal
 
 logger = get_logger("api.mt5")
 router = APIRouter(prefix="/api/mt5", tags=["MT5 Demo Bridge"])
@@ -175,6 +176,20 @@ def delete_mt5_account(account_id: str) -> Dict[str, Any]:
     return get_mt5_bridge().remove_account(account_id)
 
 
+@router.get("/journal")
+def get_mt5_journal(limit: int = 30, sync: bool = True) -> Dict[str, Any]:
+    """Return persistent MT5 trade journal stats, win/loss summary, and recent trades."""
+    journal = get_trade_journal()
+    if sync:
+        bridge = get_mt5_bridge()
+        try:
+            deals = bridge.get_all_accounts_closed_deals(hours=48)
+            journal.sync_from_closed_deals(deals)
+        except Exception as exc:
+            logger.warning(f"Journal deal sync skipped: {exc}")
+    return journal.get_summary(limit=limit)
+
+
 async def _autonomous_trade_loop() -> None:
     """Background loop that continuously monitors MT5 and lets AI execute trades autonomously."""
     logger.info(
@@ -196,10 +211,17 @@ async def _autonomous_trade_loop() -> None:
             else:
                 all_open = bridge.get_all_accounts_positions()
 
-                # Detect if a trade closed (via TP/SL) since last check -> trigger 2m cooldown
+                # Detect if a trade closed (via TP/SL) since last check -> trigger 2m cooldown & sync journal
                 if len(all_open) < _auto_trader.prev_open_count:
                     _auto_trader.last_trade_closed_ts = time.time()
                     _auto_trader.add_log("info", "Trade closed (TP/SL). Starting 2-minute anti-overtrade cooldown.")
+                    try:
+                        deals = bridge.get_all_accounts_closed_deals(hours=24)
+                        synced = get_trade_journal().sync_from_closed_deals(deals)
+                        if synced > 0:
+                            _auto_trader.add_log("info", f"Synced {synced} closed trade(s) into AI Trade Memory.")
+                    except Exception as sync_exc:
+                        logger.warning(f"Failed to sync closed deals: {sync_exc}")
                 _auto_trader.prev_open_count = len(all_open)
 
                 # 1. Auto-Breakeven Protection (+0.8R -> move SL to Entry + $0.25)
@@ -590,7 +612,16 @@ RULES:
         if act == "CLOSE" and req.auto_execute and tkt in pos_map:
             c_res = bridge.close_position_on_account(tkt, account_id=pos_info.get("account_id"))
             closed = bool(c_res.get("success"))
-            if not closed:
+            if closed:
+                get_trade_journal().record_close(
+                    ticket=tkt,
+                    profit=float(pos_info.get("profit", 0.0)),
+                    close_price=c_res.get("closed_price"),
+                    close_reason=f"AI Close: {rsn}" if rsn else "AI Close",
+                    account_id=pos_info.get("account_id"),
+                    login=pos_info.get("login"),
+                )
+            else:
                 close_err = c_res.get("error")
         enriched.append({
             "ticket": tkt,
@@ -731,6 +762,9 @@ RULES:
 3. For BUY: stop_loss MUST be strictly below {live_ask:.2f} (e.g. $4-$10 below) and take_profit strictly above {live_ask:.2f} (at least 1.2x SL distance).
 4. For SELL: stop_loss MUST be strictly above {live_bid:.2f} (e.g. $4-$10 above) and take_profit strictly below {live_bid:.2f} (at least 1.2x SL distance)."""
 
+    memory_prompt = get_trade_journal().build_ai_memory_prompt(limit=8)
+    memory_block = f"\n{memory_prompt}\n" if memory_prompt else ""
+
     prompt = f"""You are an institutional Gold (XAUUSD) quantitative trader connected to an MT5 Demo account.
 Analyze the live market data below and return a STRICT JSON trade decision.
 
@@ -746,7 +780,7 @@ LIVE MARKET STATE:
 
 RECENT CANDLES (oldest to newest):
 {candles_str or 'Not provided'}
-{m1_stats_str}
+{m1_stats_str}{memory_block}
 {strategy_rules}
 """
 
@@ -885,6 +919,34 @@ RECENT CANDLES (oldest to newest):
                 confidence=confidence,
                 comment=f"Gemini {'Scalp' if is_scalp else 'Std'} {int(confidence*100)}%",
             )
+            journal = get_trade_journal()
+            m_ctx = {
+                "m15_trend": m15_trend_str,
+                "ema_trend": m1_stats.get("ema_trend") if m1_stats else None,
+                "rsi7": m1_stats.get("rsi7") if m1_stats else None,
+                "atr14": m1_stats.get("atr14") if m1_stats else None,
+                "sweep_signal": m1_stats.get("sweep_signal") if m1_stats else None,
+                "spread": round(abs(live_ask - live_bid), 2),
+            }
+            for ar in acct_results:
+                if ar.get("success") and ar.get("ticket"):
+                    journal.record_open(
+                        ticket=int(ar["ticket"]),
+                        symbol=str(ar.get("symbol") or tick.get("symbol", "XAUUSD")),
+                        direction=action,
+                        volume=float(ar.get("volume") or suggested_lots),
+                        entry_price=float(ar.get("price") or mid_price),
+                        sl=float(ar.get("sl") or sl),
+                        tp=float(ar.get("tp") or tp),
+                        confidence=confidence,
+                        model=clean_model,
+                        trading_mode=mode,
+                        reason=reason,
+                        account_id=ar.get("account_id"),
+                        account_label=str(ar.get("account_label") or "MT5"),
+                        login=ar.get("login"),
+                        market_context=m_ctx,
+                    )
             first_ok = next((r for r in acct_results if r.get("success")), None)
             if first_ok:
                 execution_result = dict(first_ok)

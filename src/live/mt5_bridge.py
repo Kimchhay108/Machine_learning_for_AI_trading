@@ -974,6 +974,70 @@ class MT5Bridge:
                 self._save_accounts()
         return all_pos
 
+    def get_all_accounts_closed_deals(self, hours: int = 24) -> List[Dict[str, Any]]:
+        """Fetch recent closed deals across the primary terminal and all enabled terminal_path accounts."""
+        all_deals: List[Dict[str, Any]] = []
+        seen_deals: set = set()
+
+        st = self.get_status()
+        main_login = (st.get("account") or {}).get("login") if st.get("connected") else None
+        enabled = self.get_enabled_accounts()
+
+        # Check primary terminal if connected
+        if st.get("connected") and self._mt5 is not None:
+            try:
+                from datetime import timedelta
+                with self._lock:
+                    to_dt = datetime.now(timezone.utc) + timedelta(hours=1)
+                    from_dt = datetime.now(timezone.utc) - timedelta(hours=max(1, hours))
+                    raw = self._mt5.history_deals_get(from_dt, to_dt) or []
+                    out_entries = {self._mt5.DEAL_ENTRY_OUT, self._mt5.DEAL_ENTRY_OUT_BY}
+                    for d in raw:
+                        if getattr(d, "entry", -1) not in out_entries:
+                            continue
+                        if int(d.ticket) in seen_deals:
+                            continue
+                        net_pnl = float(d.profit) + float(getattr(d, "commission", 0.0)) + float(getattr(d, "swap", 0.0))
+                        all_deals.append({
+                            "deal_ticket": int(d.ticket),
+                            "position_id": int(d.position_id),
+                            "symbol": d.symbol,
+                            "price": round(float(d.price), 3),
+                            "profit": round(float(d.profit), 2),
+                            "net_profit": round(net_pnl, 2),
+                            "comment": d.comment or "",
+                            "closed_at": datetime.fromtimestamp(d.time, tz=timezone.utc).isoformat(),
+                            "account_id": None,
+                            "login": main_login,
+                        })
+                        seen_deals.add(int(d.ticket))
+            except Exception as exc:
+                logger.warning(f"Failed to read primary MT5 closed deals: {exc}")
+
+        for acc in enabled:
+            if main_login and acc.login == main_login:
+                continue
+            if not acc.terminal_path:
+                continue
+            w_res = self._run_worker_subprocess({
+                "task": "deals",
+                "hours": hours,
+                "account_id": acc.id,
+                "account_label": acc.label,
+                "login": acc.login,
+                "password": acc.password,
+                "server": acc.server,
+                "terminal_path": acc.terminal_path,
+                "risk_config": {"demo_only": self.risk_config.demo_only},
+            })
+            if w_res.get("success"):
+                for d in (w_res.get("deals") or []):
+                    dtick = int(d.get("deal_ticket") or 0)
+                    if dtick and dtick not in seen_deals:
+                        all_deals.append(d)
+                        seen_deals.add(dtick)
+        return all_deals
+
 
 _mt5_bridge: Optional[MT5Bridge] = None
 

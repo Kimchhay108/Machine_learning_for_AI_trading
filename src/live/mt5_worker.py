@@ -1,6 +1,6 @@
 """Isolated MT5 subprocess worker for true parallel multi-account execution."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import sys
 from typing import Any, Dict, List
@@ -292,6 +292,31 @@ def run_worker(payload: Dict[str, Any]) -> Dict[str, Any]:
             if res is None or res.retcode != mt5.TRADE_RETCODE_DONE:
                 return {"success": False, "error": f"SL modify failed: {res.comment if res else mt5.last_error()}"}
             return {"success": True, "ticket": ticket, "new_sl": round(new_sl, digits)}
+
+        elif task == "deals":
+            hours = int(payload.get("hours", 24))
+            to_dt = datetime.now(timezone.utc) + timedelta(hours=1)
+            from_dt = datetime.now(timezone.utc) - timedelta(hours=max(1, hours))
+            raw_deals = mt5.history_deals_get(from_dt, to_dt) or []
+            out_entries = {mt5.DEAL_ENTRY_OUT, mt5.DEAL_ENTRY_OUT_BY}
+            deals: List[Dict[str, Any]] = []
+            for d in raw_deals:
+                if getattr(d, "entry", -1) not in out_entries:
+                    continue
+                net_pnl = float(d.profit) + float(getattr(d, "commission", 0.0)) + float(getattr(d, "swap", 0.0))
+                deals.append({
+                    "deal_ticket": int(d.ticket),
+                    "position_id": int(d.position_id),
+                    "symbol": d.symbol,
+                    "price": round(float(d.price), 3),
+                    "profit": round(float(d.profit), 2),
+                    "net_profit": round(net_pnl, 2),
+                    "comment": d.comment or "",
+                    "closed_at": datetime.fromtimestamp(d.time, tz=timezone.utc).isoformat(),
+                    "account_id": payload.get("account_id"),
+                    "login": acct.login,
+                })
+            return {"success": True, "deals": deals}
 
         return {"success": False, "error": f"Unknown task {task}"}
     finally:

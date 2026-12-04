@@ -777,6 +777,44 @@ export async function fetchMT5Status(): Promise<MT5StatusResponse> {
   return res.json();
 }
 
+export interface MT5JournalEntry {
+  id: string;
+  ticket: number;
+  account_label: string;
+  symbol: string;
+  direction: string;
+  volume: number;
+  entry_price: number;
+  close_price?: number | null;
+  profit?: number | null;
+  status: 'OPEN' | 'CLOSED';
+  trading_mode: string;
+  reason: string;
+  close_reason?: string | null;
+  opened_at: string;
+  closed_at?: string | null;
+}
+
+export interface MT5JournalSummary {
+  total_trades: number;
+  closed_trades: number;
+  open_trades: number;
+  wins: number;
+  losses: number;
+  win_rate: number;
+  total_pnl: number;
+  avg_win: number;
+  avg_loss: number;
+  profit_factor: number;
+  recent_trades: MT5JournalEntry[];
+}
+
+export async function fetchMT5Journal(sync = false, limit = 15): Promise<MT5JournalSummary> {
+  const res = await fetch(`${API_BASE}/api/mt5/journal?sync=${sync}&limit=${limit}`);
+  if (!res.ok) throw new Error('MT5 journal fetch failed');
+  return res.json();
+}
+
 export async function connectMT5(payload: {
   login?: number;
   password?: string;

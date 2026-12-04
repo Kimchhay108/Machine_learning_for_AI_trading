@@ -3,9 +3,11 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
   MT5StatusResponse,
+  MT5JournalSummary,
   Candle,
   PredictionResponse,
   fetchMT5Status,
+  fetchMT5Journal,
   connectMT5,
   disconnectMT5,
   updateMT5RiskConfig,
@@ -81,6 +83,8 @@ export default function MT5BridgeView({
   const [accPath, setAccPath] = useState('');
   const [savingAcc, setSavingAcc] = useState(false);
   const [proposal, setProposal] = useState<any>(null);
+  const [journal, setJournal] = useState<MT5JournalSummary | null>(null);
+  const [syncingJournal, setSyncingJournal] = useState(false);
   const [actionBanner, setActionBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [lastAutoStatus, setLastAutoStatus] = useState<string | null>(null);
 
@@ -108,6 +112,7 @@ export default function MT5BridgeView({
       if (s.auto_trader) {
         setAutoTrade(Boolean(s.auto_trader.running));
       }
+      fetchMT5Journal(false, 12).then(setJournal).catch(() => {});
     } catch (err) {
       console.error('MT5 status error:', err);
     } finally {
@@ -716,6 +721,108 @@ export default function MT5BridgeView({
               </div>
             </div>
           )}
+
+          {/* Persistent AI Trade Memory & Journal */}
+          <div className="bg-dark-850 border border-dark-700 rounded-xl p-4 space-y-3 text-xs">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <div className="flex items-center space-x-2">
+                <Bot className="w-4 h-4 text-purple-400" />
+                <span className="font-mono font-bold text-gray-200 uppercase">
+                  AI Trade Memory &amp; Journal
+                </span>
+                <span className="text-[10px] px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-mono">
+                  Saved to Disk • Fed to Gemini
+                </span>
+              </div>
+              <button
+                onClick={async () => {
+                  setSyncingJournal(true);
+                  try {
+                    const j = await fetchMT5Journal(true, 12);
+                    setJournal(j);
+                  } finally {
+                    setSyncingJournal(false);
+                  }
+                }}
+                disabled={syncingJournal}
+                className="flex items-center space-x-1 px-2.5 py-1 rounded bg-dark-800 hover:bg-dark-700 border border-dark-600 text-gray-300 font-mono text-[11px] disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3 h-3 ${syncingJournal ? 'animate-spin' : ''}`} />
+                <span>Sync MT5 Deals</span>
+              </button>
+            </div>
+
+            {journal && journal.total_trades > 0 ? (
+              <>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono">
+                  <div className="bg-dark-900 border border-dark-700/80 rounded-lg p-2.5">
+                    <div className="text-[10px] text-gray-500">CLOSED / TOTAL</div>
+                    <div className="text-sm font-bold text-white">
+                      {journal.closed_trades} / {journal.total_trades}
+                    </div>
+                  </div>
+                  <div className="bg-dark-900 border border-dark-700/80 rounded-lg p-2.5">
+                    <div className="text-[10px] text-gray-500">WIN RATE</div>
+                    <div className={`text-sm font-bold ${journal.win_rate >= 50 ? 'text-emerald-400' : 'text-amber-300'}`}>
+                      {journal.win_rate}% ({journal.wins}W/{journal.losses}L)
+                    </div>
+                  </div>
+                  <div className="bg-dark-900 border border-dark-700/80 rounded-lg p-2.5">
+                    <div className="text-[10px] text-gray-500">NET P&amp;L</div>
+                    <div className={`text-sm font-bold ${journal.total_pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                      {journal.total_pnl >= 0 ? '+' : ''}${journal.total_pnl.toFixed(2)}
+                    </div>
+                  </div>
+                  <div className="bg-dark-900 border border-dark-700/80 rounded-lg p-2.5">
+                    <div className="text-[10px] text-gray-500">PROFIT FACTOR</div>
+                    <div className="text-sm font-bold text-blue-300">{journal.profit_factor}</div>
+                  </div>
+                </div>
+
+                <div className="max-h-36 overflow-y-auto space-y-1 font-mono text-[11px]">
+                  {journal.recent_trades.slice(0, 8).map((t) => (
+                    <div
+                      key={t.id}
+                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-dark-900/80 border border-dark-800"
+                    >
+                      <div className="flex items-center space-x-2 min-w-0">
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                            t.direction === 'BUY'
+                              ? 'bg-emerald-500/15 text-emerald-300'
+                              : 'bg-rose-500/15 text-rose-300'
+                          }`}
+                        >
+                          {t.direction}
+                        </span>
+                        <span className="text-gray-400 truncate">
+                          #{t.ticket} ({t.account_label}) @ ${t.entry_price.toFixed(2)}
+                        </span>
+                        <span className="text-gray-500 truncate hidden md:inline">— {t.reason}</span>
+                      </div>
+                      <span
+                        className={`shrink-0 font-bold ${
+                          t.status === 'OPEN'
+                            ? 'text-blue-300'
+                            : (t.profit || 0) >= 0
+                            ? 'text-emerald-400'
+                            : 'text-rose-400'
+                        }`}
+                      >
+                        {t.status === 'OPEN'
+                          ? 'OPEN'
+                          : `${(t.profit || 0) >= 0 ? '+' : ''}$${(t.profit || 0).toFixed(2)}`}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <div className="text-gray-500 font-mono text-[11px]">
+                No trades recorded yet. Every AI trade opened or closed will be saved here and fed into Gemini&apos;s prompt memory.
+              </div>
+            )}
+          </div>
 
           {proposal && (
             <div className="bg-dark-850 border border-blue-500/30 rounded-xl p-4 space-y-2.5 text-xs">
