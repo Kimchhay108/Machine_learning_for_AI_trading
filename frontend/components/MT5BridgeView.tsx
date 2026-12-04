@@ -538,12 +538,84 @@ export default function MT5BridgeView({
                 </div>
               </div>
 
+              {(status?.accounts && status.accounts.length > 0) && (
+                <div className="bg-dark-850 border border-dark-750 rounded-lg p-3 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] text-gray-400 uppercase font-mono">
+                      Accounts ({status.accounts.filter((a) => a.enabled).length}/{status.accounts.length} Active)
+                    </span>
+                  </div>
+                  <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                    {status.accounts.map((acc) => {
+                      const isPrimary = acct?.login === acc.login;
+                      return (
+                        <div
+                          key={acc.id}
+                          className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-dark-900 border border-dark-800 text-[11px] font-mono"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center space-x-1.5">
+                              <span className={`w-2 h-2 rounded-full ${acc.enabled ? 'bg-emerald-400' : 'bg-gray-600'}`} />
+                              <span className="text-white font-bold truncate">#{acc.login}</span>
+                              {isPrimary && (
+                                <span className="text-[9px] px-1.5 py-0.2 rounded bg-blue-500/20 text-blue-300 border border-blue-500/30">
+                                  MAIN
+                                </span>
+                              )}
+                              {acc.last_balance != null && (
+                                <span className="text-gray-400">${acc.last_balance.toFixed(2)}</span>
+                              )}
+                            </div>
+                            <div className="text-[10px] text-gray-500 truncate">{acc.server}</div>
+                          </div>
+                          <div className="flex items-center space-x-1.5 shrink-0">
+                            {!isPrimary && acc.terminal_path && (
+                              <button
+                                onClick={async () => {
+                                  setConnecting(true);
+                                  try {
+                                    await connectMT5({ terminal_path: acc.terminal_path });
+                                    await refreshStatus();
+                                  } finally {
+                                    setConnecting(false);
+                                  }
+                                }}
+                                className="px-2 py-1 rounded bg-blue-600/20 hover:bg-blue-600/40 border border-blue-500/40 text-blue-300 text-[10px]"
+                              >
+                                Focus
+                              </button>
+                            )}
+                            <button
+                              onClick={async () => {
+                                await toggleMT5Account(acc.id, !acc.enabled);
+                                if (isPrimary && acc.enabled) {
+                                  await handleDisconnect();
+                                } else {
+                                  await refreshStatus();
+                                }
+                              }}
+                              className={`px-2 py-1 rounded border text-[10px] ${
+                                acc.enabled
+                                  ? 'bg-red-950/60 hover:bg-red-900 border-red-500/40 text-red-300'
+                                  : 'bg-emerald-950/60 hover:bg-emerald-900 border-emerald-500/40 text-emerald-300'
+                              }`}
+                            >
+                              {acc.enabled ? 'Disconnect' : 'Connect'}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               <button
                 onClick={handleDisconnect}
                 className="w-full py-2 rounded-lg bg-dark-800 hover:bg-dark-750 border border-dark-700 text-gray-300 text-xs font-mono flex items-center justify-center space-x-1.5"
               >
                 <Power className="w-3.5 h-3.5" />
-                <span>Disconnect MT5</span>
+                <span>Disconnect All MT5</span>
               </button>
             </div>
           )}
