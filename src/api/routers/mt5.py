@@ -92,7 +92,7 @@ class MT5RiskConfigRequest(BaseModel):
     max_lot_size: float = Field(default=0.10, ge=0.01, le=1.0)
     max_open_positions: int = Field(default=2, ge=1, le=5)
     max_spread_points: int = Field(default=500, ge=5, le=2000)
-    min_confidence: float = Field(default=0.65, ge=0.50, le=0.95)
+    min_confidence: float = Field(default=0.65, ge=0.30, le=0.95)
 
 
 class MT5OrderRequest(BaseModel):

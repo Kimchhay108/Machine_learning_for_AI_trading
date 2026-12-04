@@ -653,7 +653,7 @@ export default function MT5BridgeView({
               <input
                 type="number"
                 step="0.05"
-                min="0.5"
+                min="0.30"
                 max="0.95"
                 value={minConfidence}
                 onChange={(e) => {
