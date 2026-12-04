@@ -122,9 +122,14 @@ class GeminiTradeRequest(BaseModel):
 
 @router.get("/status")
 def mt5_status() -> Dict[str, Any]:
-    """Get MT5 connection status, account metrics, symbol tick, open positions, accounts list, and autonomous trader state."""
+    """Get MT5 connection status, account metrics, symbol tick, open positions across all enabled accounts, accounts list, and autonomous trader state."""
     bridge = get_mt5_bridge()
     state = bridge.get_status()
+    if state.get("connected"):
+        try:
+            state["open_positions"] = bridge.get_all_accounts_positions()
+        except Exception as exc:
+            logger.warning(f"Failed to aggregate multi-account positions: {exc}")
     state["accounts"] = bridge.list_accounts()
     state["auto_trader"] = _auto_trader.to_dict()
     return state
@@ -387,9 +392,9 @@ def place_mt5_order(req: MT5OrderRequest) -> Dict[str, Any]:
 
 
 @router.post("/close/{ticket}")
-def close_mt5_position(ticket: int) -> Dict[str, Any]:
-    """Close an open MT5 position by ticket."""
-    return get_mt5_bridge().close_position(ticket)
+def close_mt5_position(ticket: int, account_id: Optional[str] = None) -> Dict[str, Any]:
+    """Close an open MT5 position by ticket (optionally targeting a specific multi-account)."""
+    return get_mt5_bridge().close_position_on_account(ticket, account_id=account_id)
 
 
 def _compute_m1_scalp_indicators(candles: List[Dict[str, Any]]) -> Dict[str, Any]:

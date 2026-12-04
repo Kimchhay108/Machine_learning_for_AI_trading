@@ -724,6 +724,9 @@ export interface MT5StatusResponse {
   };
   open_positions?: {
     ticket: number;
+    account_id?: string | null;
+    account_label?: string;
+    login?: number;
     symbol: string;
     type: 'BUY' | 'SELL';
     volume: number;
@@ -870,8 +873,9 @@ export async function executeMT5Order(payload: {
   return res.json();
 }
 
-export async function closeMT5Position(ticket: number): Promise<any> {
-  const res = await fetch(`${API_BASE}/api/mt5/close/${ticket}`, { method: 'POST' });
+export async function closeMT5Position(ticket: number, accountId?: string | null): Promise<any> {
+  const qs = accountId ? `?account_id=${encodeURIComponent(accountId)}` : '';
+  const res = await fetch(`${API_BASE}/api/mt5/close/${ticket}${qs}`, { method: 'POST' });
   if (!res.ok) throw new Error('MT5 close position failed');
   return res.json();
 }

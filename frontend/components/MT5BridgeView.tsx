@@ -283,9 +283,9 @@ export default function MT5BridgeView({
     }
   };
 
-  const handleCloseTicket = async (ticket: number) => {
+  const handleCloseTicket = async (ticket: number, accountId?: string | null) => {
     try {
-      const res = await closeMT5Position(ticket);
+      const res = await closeMT5Position(ticket, accountId);
       if (res.success) {
         setActionBanner({ type: 'ok', text: `Closed Ticket #${ticket} at $${res.closed_price}` });
         refreshStatus();
@@ -935,8 +935,13 @@ export default function MT5BridgeView({
               </thead>
               <tbody className="divide-y divide-dark-800">
                 {positions.map((pos) => (
-                  <tr key={pos.ticket} className="text-gray-200">
-                    <td className="py-2 pr-3">#{pos.ticket}</td>
+                  <tr key={`${pos.account_id || 'main'}-${pos.ticket}`} className="text-gray-200">
+                    <td className="py-2 pr-3">
+                      <div>#{pos.ticket}</div>
+                      {pos.account_label && (
+                        <div className="text-[10px] text-gray-400">{pos.account_label}</div>
+                      )}
+                    </td>
                     <td className="py-2 pr-3 font-bold">{pos.symbol}</td>
                     <td className={`py-2 pr-3 font-bold ${pos.type === 'BUY' ? 'text-bull-400' : 'text-bear-400'}`}>
                       {pos.type}
@@ -952,7 +957,7 @@ export default function MT5BridgeView({
                     </td>
                     <td className="py-2 text-right">
                       <button
-                        onClick={() => handleCloseTicket(pos.ticket)}
+                        onClick={() => handleCloseTicket(pos.ticket, pos.account_id)}
                         className="px-2.5 py-1 rounded bg-red-950/60 hover:bg-red-900 border border-red-500/40 text-red-300 text-[11px]"
                       >
                         Close
