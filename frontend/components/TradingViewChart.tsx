@@ -812,7 +812,7 @@ export default function TradingViewChart({
 
           {/* Timeframe Selector Buttons */}
           <div className="flex items-center space-x-1 bg-dark-900 p-0.5 rounded border border-dark-750">
-            {(['M5', 'M15', 'H1'] as const).map((tf) => (
+            {(['M1', 'M5', 'M15', 'H1'] as const).map((tf) => (
               <button
                 key={tf}
                 onClick={() => onTimeframeChange(tf)}

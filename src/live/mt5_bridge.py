@@ -427,6 +427,31 @@ class MT5Bridge:
 
             return {"success": True, "ticket": ticket, "closed_price": result.price}
 
+    def get_recent_m1_candles(self, count: int = 15) -> List[Dict[str, Any]]:
+        """Fetch latest 1-minute (M1) candles directly from the connected MT5 broker."""
+        if not MT5_PACKAGE_AVAILABLE:
+            return []
+        with self._lock:
+            if not self._connected:
+                return []
+            symbol = self._symbol or self._detect_gold_symbol()
+            if not symbol:
+                return []
+            rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_M1, 0, count)
+            if rates is None or len(rates) == 0:
+                return []
+            out: List[Dict[str, Any]] = []
+            for r in rates:
+                out.append({
+                    "time": int(r["time"]),
+                    "open": float(r["open"]),
+                    "high": float(r["high"]),
+                    "low": float(r["low"]),
+                    "close": float(r["close"]),
+                    "volume": int(r["tick_volume"]),
+                })
+            return out
+
 
 _mt5_bridge: Optional[MT5Bridge] = None
 

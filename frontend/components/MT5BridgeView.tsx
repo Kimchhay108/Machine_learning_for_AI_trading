@@ -96,7 +96,7 @@ export default function MT5BridgeView({
     return () => clearInterval(t);
   }, []);
 
-  // Optional Demo Auto-Trade Loop (15s in Scalp Mode, 60s in Standard Mode)
+  // Optional Demo Auto-Trade Loop (10s in 1m Scalp Mode, 60s in Standard Mode)
   useEffect(() => {
     if (autoTimerRef.current) {
       clearInterval(autoTimerRef.current);
@@ -104,7 +104,7 @@ export default function MT5BridgeView({
     }
     if (!autoTrade || !status?.connected) return;
 
-    const intervalMs = tradingMode === 'scalp' ? 15000 : 60000;
+    const intervalMs = tradingMode === 'scalp' ? 10000 : 60000;
 
     const runCycle = async () => {
       try {
@@ -189,7 +189,7 @@ export default function MT5BridgeView({
         type: 'ok',
         text:
           nextMode === 'scalp'
-            ? '⚡ Switched to Gemini AI Scalp Mode (M1/M5 tight SL $1.50–$3.50, 15s auto-loop).'
+            ? '⚡ Switched to 1-Minute (M1) Gemini AI Scalp Mode (tight SL $1.20–$3.00, 10s auto-loop).'
             : '🎯 Switched to Standard Intraday Mode (M5/M15 structure, 60s auto-loop).',
       });
     } catch (e) {
@@ -488,7 +488,7 @@ export default function MT5BridgeView({
               <span className={autoTrade ? 'text-emerald-400 font-bold' : 'text-gray-400'}>
                 {autoTrade
                   ? tradingMode === 'scalp'
-                    ? '⚡ Scalp Auto-Trade ON (15s)'
+                    ? '⚡ 1m Scalp Auto-Trade ON (10s)'
                     : '● Demo Auto-Trade ON (60s)'
                   : 'Auto-Trade OFF'}
               </span>
@@ -517,7 +517,7 @@ export default function MT5BridgeView({
               }`}
             >
               <Zap className="w-3.5 h-3.5" />
-              <span>⚡ AI Scalp Mode (M1/M5 • 15s)</span>
+              <span>⚡ 1m Scalp Mode (M1 • 10s)</span>
             </button>
           </div>
 

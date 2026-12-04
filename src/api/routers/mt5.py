@@ -139,25 +139,43 @@ async def gemini_analyze_and_trade(req: GeminiTradeRequest) -> Dict[str, Any]:
     live_ask = tick.get("ask") or live_bid
     mid_price = round((live_bid + live_ask) / 2.0, 2)
 
+    mode = (req.trading_mode or bridge.risk_config.trading_mode or "standard").lower().strip()
+    is_scalp = mode == "scalp"
+
+    # For 1-minute scalping, prefer live M1 candles from MT5 broker or real-time 1m spot feed
+    candles_to_use = req.recent_candles or []
+    if is_scalp:
+        mt5_m1 = bridge.get_recent_m1_candles(12)
+        if mt5_m1:
+            candles_to_use = mt5_m1
+        else:
+            try:
+                from src.api.routers.market import fetch_live_realtime_gold_candles
+                live_m1 = fetch_live_realtime_gold_candles(timeframe="M1", limit=12)
+                if live_m1:
+                    candles_to_use = [
+                        {"open": c.open, "high": c.high, "low": c.low, "close": c.close}
+                        for c in live_m1
+                    ]
+            except Exception:
+                pass
+
     candles_str = ""
-    if req.recent_candles:
+    if candles_to_use:
         rows = []
-        for c in req.recent_candles[-8:]:
+        for c in candles_to_use[-10:]:
             rows.append(
                 f"O={c.get('open', 0):.2f} H={c.get('high', 0):.2f} L={c.get('low', 0):.2f} C={c.get('close', 0):.2f}"
             )
         candles_str = "\n".join(rows)
 
-    mode = (req.trading_mode or bridge.risk_config.trading_mode or "standard").lower().strip()
-    is_scalp = mode == "scalp"
-
     if is_scalp:
-        strategy_rules = f"""MODE: ⚡ FAST SCALPING (M1/M5 Microstructure)
+        strategy_rules = f"""MODE: ⚡ 1-MINUTE (M1) FAST SCALPING
 RULES:
 1. Return ONLY valid JSON with keys: "action" ("BUY", "SELL", or "HOLD"), "confidence" (float 0.0-1.0), "stop_loss" (float price), "take_profit" (float price), "reason" (concise 1-2 sentence explanation).
-2. Focus on rapid intraday momentum, liquidity sweeps, and micro-candle imbalances for quick scalps.
-3. Use TIGHT Scalping Stop Loss ($1.50 to $3.50 from live price) and QUICK Take Profit (1.2x to 1.6x SL distance, e.g., $2.00 to $5.50).
-4. If spread is too wide (>50 pts) or price is chopping flat with zero momentum, choose "HOLD".
+2. Analyze the 1-minute (M1) candles above for micro-momentum bursts, 1m liquidity sweeps, and immediate order-flow continuation.
+3. Use TIGHT 1m Scalping Stop Loss ($1.20 to $3.00 from live price) and QUICK Take Profit (1.2x to 1.5x SL distance, e.g., $1.50 to $4.50).
+4. If spread is too wide (>50 pts) or 1m candles are flat/choppy with zero momentum, choose "HOLD".
 5. For BUY: stop_loss MUST be strictly below {live_ask:.2f} and take_profit strictly above {live_ask:.2f}.
 6. For SELL: stop_loss MUST be strictly above {live_bid:.2f} and take_profit strictly below {live_bid:.2f}."""
     else:
