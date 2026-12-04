@@ -826,10 +826,22 @@ class MT5Bridge:
         return results
 
     def close_position_on_account(self, ticket: int, account_id: Optional[str] = None) -> Dict[str, Any]:
-        """Close a ticket, switching to account_id first if provided."""
+        """Close a ticket, using isolated worker if account has its own terminal_path."""
         if account_id:
             acc = next((a for a in self.get_enabled_accounts() if a.id == account_id), None)
             if acc:
+                if acc.terminal_path:
+                    return self._run_worker_subprocess({
+                        "task": "close",
+                        "ticket": ticket,
+                        "account_id": acc.id,
+                        "account_label": acc.label,
+                        "login": acc.login,
+                        "password": acc.password,
+                        "server": acc.server,
+                        "terminal_path": acc.terminal_path,
+                        "risk_config": {"demo_only": self.risk_config.demo_only, "magic_number": self.risk_config.magic_number},
+                    })
                 with self._lock:
                     err = self._switch_to_account_unlocked(acc)
                 if err:
@@ -856,6 +868,29 @@ class MT5Bridge:
         for acc in enabled:
             if main_login and acc.login == main_login:
                 continue
+            if acc.terminal_path:
+                w_res = self._run_worker_subprocess({
+                    "task": "positions",
+                    "account_id": acc.id,
+                    "account_label": acc.label,
+                    "login": acc.login,
+                    "password": acc.password,
+                    "server": acc.server,
+                    "terminal_path": acc.terminal_path,
+                    "risk_config": {"demo_only": self.risk_config.demo_only},
+                })
+                if w_res.get("success"):
+                    if w_res.get("balance") is not None:
+                        acc.last_balance = w_res.get("balance")
+                    if w_res.get("trade_mode"):
+                        acc.last_trade_mode = w_res.get("trade_mode")
+                    acc.last_status = "OK"
+                    for p in (w_res.get("positions") or []):
+                        if p["ticket"] not in seen_tickets:
+                            all_pos.append(p)
+                            seen_tickets.add(p["ticket"])
+                continue
+
             with self._lock:
                 err = self._switch_to_account_unlocked(acc)
             if err:

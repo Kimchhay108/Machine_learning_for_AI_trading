@@ -1,8 +1,9 @@
 """Isolated MT5 subprocess worker for true parallel multi-account execution."""
 
+from datetime import datetime, timezone
 import json
 import sys
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 import MetaTrader5 as mt5
 
@@ -195,6 +196,69 @@ def run_worker(payload: Dict[str, Any]) -> Dict[str, Any]:
                 "sl": round(sl, sym.digits),
                 "tp": round(tp, sym.digits),
             }
+
+        elif task == "positions":
+            positions_raw = mt5.positions_get() or []
+            positions: List[Dict[str, Any]] = []
+            for pos in positions_raw:
+                positions.append({
+                    "ticket": pos.ticket,
+                    "symbol": pos.symbol,
+                    "type": "BUY" if pos.type == mt5.ORDER_TYPE_BUY else "SELL",
+                    "volume": pos.volume,
+                    "price_open": pos.price_open,
+                    "price_current": pos.price_current,
+                    "sl": pos.sl,
+                    "tp": pos.tp,
+                    "profit": round(pos.profit, 2),
+                    "magic": pos.magic,
+                    "comment": pos.comment,
+                    "time": datetime.fromtimestamp(pos.time, tz=timezone.utc).isoformat(),
+                    "account_id": payload.get("account_id"),
+                    "account_label": payload.get("account_label", "MT5"),
+                    "login": acct.login,
+                })
+            return {
+                "success": True,
+                "account_id": payload.get("account_id"),
+                "login": acct.login,
+                "balance": round(float(acct.balance), 2),
+                "equity": round(float(acct.equity), 2),
+                "trade_mode": "DEMO" if acct.trade_mode == mt5.ACCOUNT_TRADE_MODE_DEMO else "REAL",
+                "positions": positions,
+            }
+
+        elif task == "close":
+            ticket = int(payload.get("ticket", 0))
+            pos_list = mt5.positions_get(ticket=ticket)
+            if not pos_list:
+                return {"success": False, "error": f"Position #{ticket} not found."}
+            pos = pos_list[0]
+            tick = mt5.symbol_info_tick(pos.symbol)
+            if not tick:
+                return {"success": False, "error": f"No live tick for {pos.symbol}."}
+            close_type = mt5.ORDER_TYPE_SELL if pos.type == mt5.ORDER_TYPE_BUY else mt5.ORDER_TYPE_BUY
+            close_price = tick.bid if pos.type == mt5.ORDER_TYPE_BUY else tick.ask
+            req = {
+                "action": mt5.TRADE_ACTION_DEAL,
+                "symbol": pos.symbol,
+                "volume": pos.volume,
+                "type": close_type,
+                "position": pos.ticket,
+                "price": close_price,
+                "deviation": 20,
+                "magic": int(risk_cfg.get("magic_number", 20261204)),
+                "comment": "Close via Gemini AI",
+                "type_time": mt5.ORDER_TIME_GTC,
+                "type_filling": mt5.ORDER_FILLING_IOC,
+            }
+            res = mt5.order_send(req)
+            if res is None or res.retcode != mt5.TRADE_RETCODE_DONE:
+                req["type_filling"] = mt5.ORDER_FILLING_FOK
+                res = mt5.order_send(req)
+            if res is None or res.retcode != mt5.TRADE_RETCODE_DONE:
+                return {"success": False, "error": f"Close failed: {res.comment if res else mt5.last_error()}"}
+            return {"success": True, "ticket": ticket, "closed_price": res.price}
 
         return {"success": False, "error": f"Unknown task {task}"}
     finally:
