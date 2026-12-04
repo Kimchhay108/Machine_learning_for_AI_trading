@@ -260,6 +260,27 @@ def run_worker(payload: Dict[str, Any]) -> Dict[str, Any]:
                 return {"success": False, "error": f"Close failed: {res.comment if res else mt5.last_error()}"}
             return {"success": True, "ticket": ticket, "closed_price": res.price}
 
+        elif task == "modify_sl":
+            ticket = int(payload.get("ticket", 0))
+            new_sl = float(payload.get("sl", 0.0))
+            pos_list = mt5.positions_get(ticket=ticket)
+            if not pos_list:
+                return {"success": False, "error": f"Position #{ticket} not found."}
+            pos = pos_list[0]
+            sym = mt5.symbol_info(pos.symbol)
+            digits = sym.digits if sym else 2
+            req = {
+                "action": mt5.TRADE_ACTION_SLTP,
+                "symbol": pos.symbol,
+                "position": pos.ticket,
+                "sl": float(round(new_sl, digits)),
+                "tp": float(round(pos.tp, digits)),
+            }
+            res = mt5.order_send(req)
+            if res is None or res.retcode != mt5.TRADE_RETCODE_DONE:
+                return {"success": False, "error": f"SL modify failed: {res.comment if res else mt5.last_error()}"}
+            return {"success": True, "ticket": ticket, "new_sl": round(new_sl, digits)}
+
         return {"success": False, "error": f"Unknown task {task}"}
     finally:
         mt5.shutdown()

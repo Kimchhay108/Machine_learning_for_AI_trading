@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 import httpx
@@ -34,6 +35,9 @@ class AutoTraderState:
         self.last_action: Optional[str] = None
         self.trades_executed: int = 0
         self.trades_closed: int = 0
+        self.last_trade_closed_ts: float = 0.0
+        self.prev_open_count: int = 0
+        self.cooldown_seconds: int = 120
         self.logs: List[Dict[str, Any]] = []
 
     def add_log(self, status_type: str, message: str) -> None:
@@ -190,9 +194,38 @@ async def _autonomous_trade_loop() -> None:
                 _auto_trader.last_action = "WAITING_MT5"
                 _auto_trader.add_log("warn", "MT5 terminal disconnected — waiting for connection.")
             else:
-                # 1. Manage & optionally auto-close open positions based on live market view
-                open_pos = mt5_state.get("open_positions") or []
-                if len(open_pos) > 0 and _auto_trader.auto_close_enabled:
+                all_open = bridge.get_all_accounts_positions()
+
+                # Detect if a trade closed (via TP/SL) since last check -> trigger 2m cooldown
+                if len(all_open) < _auto_trader.prev_open_count:
+                    _auto_trader.last_trade_closed_ts = time.time()
+                    _auto_trader.add_log("info", "Trade closed (TP/SL). Starting 2-minute anti-overtrade cooldown.")
+                _auto_trader.prev_open_count = len(all_open)
+
+                # 1. Auto-Breakeven Protection (+0.8R -> move SL to Entry + $0.25)
+                for p in all_open:
+                    sl = float(p.get("sl") or 0.0)
+                    entry = float(p.get("price_open") or 0.0)
+                    curr = float(p.get("price_current") or 0.0)
+                    if sl <= 0 or entry <= 0:
+                        continue
+                    if p["type"] == "BUY" and sl < entry:
+                        risk = entry - sl
+                        if risk > 0.3 and (curr - entry) >= 0.8 * risk:
+                            be_sl = round(entry + 0.25, 2)
+                            m_res = bridge.modify_position_sl(p["ticket"], be_sl, account_id=p.get("account_id"))
+                            if m_res.get("success"):
+                                _auto_trader.add_log("trade", f"[AUTO-BREAKEVEN] Moved BUY #{p['ticket']} SL to ${be_sl:.2f} (+0.8R locked)")
+                    elif p["type"] == "SELL" and sl > entry:
+                        risk = sl - entry
+                        if risk > 0.3 and (entry - curr) >= 0.8 * risk:
+                            be_sl = round(entry - 0.25, 2)
+                            m_res = bridge.modify_position_sl(p["ticket"], be_sl, account_id=p.get("account_id"))
+                            if m_res.get("success"):
+                                _auto_trader.add_log("trade", f"[AUTO-BREAKEVEN] Moved SELL #{p['ticket']} SL to ${be_sl:.2f} (+0.8R locked)")
+
+                # 2. Manage & optionally auto-close open positions based on live market view
+                if len(all_open) > 0 and _auto_trader.auto_close_enabled:
                     mgr_res = await gemini_manage_open_positions(
                         GeminiManageRequest(
                             model=_auto_trader.model,
@@ -204,13 +237,22 @@ async def _autonomous_trade_loop() -> None:
                     for d in mgr_res.get("decisions") or []:
                         if d.get("closed"):
                             _auto_trader.trades_closed += 1
+                            _auto_trader.last_trade_closed_ts = time.time()
                             _auto_trader.last_action = f"CLOSED #{d.get('ticket')}"
                             _auto_trader.add_log(
                                 "trade",
                                 f"[{mgr_res.get('model')}] AI CLOSED #{d.get('ticket')} (P&L ${d.get('profit', 0):+.2f}) — {d.get('reason')}",
                             )
 
-                # 2. Check for new entry if slot available
+                # 3. Cooldown check before opening new entries (prevents chop re-entries)
+                since_close = time.time() - _auto_trader.last_trade_closed_ts
+                if _auto_trader.last_trade_closed_ts > 0 and since_close < _auto_trader.cooldown_seconds:
+                    rem = int(_auto_trader.cooldown_seconds - since_close)
+                    _auto_trader.last_action = f"COOLDOWN ({rem}s)"
+                    await asyncio.sleep(_auto_trader.interval_seconds)
+                    continue
+
+                # 4. Check for new entry if slot available
                 req = GeminiTradeRequest(
                     model=_auto_trader.model,
                     api_key=_auto_trader.api_key,
@@ -627,6 +669,23 @@ async def gemini_analyze_and_trade(req: GeminiTradeRequest) -> Dict[str, Any]:
 
     m1_stats = _compute_m1_scalp_indicators(candles_to_use) if is_scalp else {}
 
+    # Higher-Timeframe M15 Trend Filter for 1m scalping
+    m15_trend_str = "UNKNOWN"
+    if is_scalp:
+        m15_candles = bridge.get_recent_m15_candles(30)
+        if not m15_candles:
+            try:
+                from src.api.routers.market import fetch_live_realtime_gold_candles
+                live_m15 = fetch_live_realtime_gold_candles(timeframe="M15", limit=30)
+                if live_m15:
+                    m15_candles = [{"open": c.open, "high": c.high, "low": c.low, "close": c.close} for c in live_m15]
+            except Exception:
+                pass
+        if m15_candles:
+            m15_stats = _compute_m1_scalp_indicators(m15_candles)
+            if m15_stats:
+                m15_trend_str = f"{m15_stats['ema_trend']} (M15 EMA9=${m15_stats['ema9']:.2f} vs EMA21=${m15_stats['ema21']:.2f}, RSI7={m15_stats['rsi7']})"
+
     candles_str = ""
     if candles_to_use:
         rows = []
@@ -640,7 +699,8 @@ async def gemini_analyze_and_trade(req: GeminiTradeRequest) -> Dict[str, Any]:
     if m1_stats:
         m1_stats_str = (
             f"\nCOMPUTED M1 SCALP INDICATORS:\n"
-            f"- EMA 9 / EMA 21: ${m1_stats['ema9']:.2f} / ${m1_stats['ema21']:.2f} (Trend: {m1_stats['ema_trend']})\n"
+            f"- Higher-Timeframe M15 Trend Filter: {m15_trend_str}\n"
+            f"- M1 EMA 9 / EMA 21: ${m1_stats['ema9']:.2f} / ${m1_stats['ema21']:.2f} (Trend: {m1_stats['ema_trend']})\n"
             f"- Fast RSI(7): {m1_stats['rsi7']} (Avoid buying >78 or selling <22)\n"
             f"- M1 Volatility ATR(14): ${m1_stats['atr14']:.2f}\n"
             f"- 15-Bar Swing High / Low: ${m1_stats['swing_high_15']:.2f} / ${m1_stats['swing_low_15']:.2f}\n"
@@ -654,7 +714,7 @@ async def gemini_analyze_and_trade(req: GeminiTradeRequest) -> Dict[str, Any]:
         strategy_rules = f"""MODE: ⚡ INSTITUTIONAL 1-MINUTE (M1) GOLD SCALPING PLAYBOOK
 Select the highest-probability setup from these 3 institutional M1 strategies:
 1. LIQUIDITY SWEEP REVERSAL (ICT Turtle Soup): If Liquidity Sweep Detector shows BULLISH_SWEEP or BEARISH_SWEEP, enter reversal with SL behind the sweep wick.
-2. EMA 9/21 TREND PULLBACK: If EMA Trend is BULLISH (EMA 9 > EMA 21) and price pulls back near EMA 9/21 with RSI(7) between 38-65 -> BUY. If BEARISH (EMA 9 < EMA 21) and RSI(7) between 35-62 -> SELL.
+2. M15-ALIGNED EMA 9/21 PULLBACK: Prefer trades aligned with Higher-Timeframe M15 Trend ({m15_trend_str}). Only take counter-M15-trend trades on strong >=80% Liquidity Sweep Reversals.
 3. MOMENTUM DISPLACEMENT BREAKOUT: Strong M1 body close breaking 15-bar high/low with aligned EMA 9/21.
 
 STRICT RULES:

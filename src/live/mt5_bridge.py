@@ -685,6 +685,71 @@ class MT5Bridge:
                 })
             return out
 
+    def get_recent_m15_candles(self, count: int = 30) -> List[Dict[str, Any]]:
+        """Fetch latest 15-minute (M15) candles from MT5 broker for higher-timeframe trend filter."""
+        if not MT5_PACKAGE_AVAILABLE:
+            return []
+        with self._lock:
+            if not self._connected:
+                return []
+            symbol = self._symbol or self._detect_gold_symbol()
+            if not symbol:
+                return []
+            rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_M15, 0, count)
+            if rates is None or len(rates) == 0:
+                return []
+            return [
+                {
+                    "time": int(r["time"]),
+                    "open": float(r["open"]),
+                    "high": float(r["high"]),
+                    "low": float(r["low"]),
+                    "close": float(r["close"]),
+                    "volume": int(r["tick_volume"]),
+                }
+                for r in rates
+            ]
+
+    def modify_position_sl(self, ticket: int, new_sl: float, account_id: Optional[str] = None) -> Dict[str, Any]:
+        """Move Stop Loss (e.g., to Breakeven) on a position."""
+        if account_id:
+            acc = next((a for a in self.get_enabled_accounts() if a.id == account_id), None)
+            if acc and acc.terminal_path:
+                return self._run_worker_subprocess({
+                    "task": "modify_sl",
+                    "ticket": ticket,
+                    "sl": new_sl,
+                    "account_id": acc.id,
+                    "account_label": acc.label,
+                    "login": acc.login,
+                    "password": acc.password,
+                    "server": acc.server,
+                    "terminal_path": acc.terminal_path,
+                    "risk_config": {"demo_only": self.risk_config.demo_only},
+                })
+        if not MT5_PACKAGE_AVAILABLE:
+            return {"success": False, "error": "MetaTrader5 package not installed."}
+        with self._lock:
+            if not self._connected:
+                return {"success": False, "error": "Not connected to MT5."}
+            pos_list = mt5.positions_get(ticket=int(ticket))
+            if not pos_list:
+                return {"success": False, "error": f"Position #{ticket} not found."}
+            pos = pos_list[0]
+            sym = mt5.symbol_info(pos.symbol)
+            digits = sym.digits if sym else 2
+            req = {
+                "action": mt5.TRADE_ACTION_SLTP,
+                "symbol": pos.symbol,
+                "position": pos.ticket,
+                "sl": float(round(new_sl, digits)),
+                "tp": float(round(pos.tp, digits)),
+            }
+            res = mt5.order_send(req)
+            if res is None or res.retcode != mt5.TRADE_RETCODE_DONE:
+                return {"success": False, "error": f"SL modify failed: {res.comment if res else mt5.last_error()}"}
+            return {"success": True, "ticket": ticket, "new_sl": round(new_sl, digits)}
+
     def _run_worker_subprocess(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """Run isolated MT5 worker subprocess so multiple terminals execute in parallel."""
         try:
