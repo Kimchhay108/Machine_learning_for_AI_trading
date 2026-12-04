@@ -75,7 +75,7 @@ export default function AIChatCopilot({
   compact = false,
 }: AIChatCopilotProps) {
   const [models, setModels] = useState<LLMModelItem[]>([]);
-  const [selectedModelId, setSelectedModelId] = useState<string>('gemini-2.5-flash');
+  const [selectedModelId, setSelectedModelId] = useState<string>('gemini-3.5-flash');
   const [selectedProvider, setSelectedProvider] = useState<string>('gemini');
   const [includeChartContext, setIncludeChartContext] = useState<boolean>(true);
 
@@ -356,9 +356,9 @@ export default function AIChatCopilot({
                   ))
                 ) : (
                   <>
-                    <option value="gemini-2.5-flash">Gemini 2.5 Flash</option>
-                    <option value="gemini-2.5-pro">Gemini 2.5 Pro</option>
-                    <option value="gemini-2.0-flash">Gemini 2.0 Flash</option>
+                    <option value="gemini-3.5-flash">Gemini 3.5 Flash</option>
+                    <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite</option>
+                    <option value="gemini-3-flash-preview">Gemini 3 Flash Preview</option>
                   </>
                 )}
               </optgroup>

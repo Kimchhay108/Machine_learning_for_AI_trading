@@ -55,7 +55,7 @@ class ChatRequest(BaseModel):
         default="gemini",
         description="AI Provider: 'gemini' or 'local'",
     )
-    model: str = Field(default="gemini-2.5-flash", description="Google Gemini model identifier")
+    model: str = Field(default="gemini-3.5-flash", description="Google Gemini model identifier")
     api_key: Optional[str] = Field(
         default=None,
         description="Optional Google Gemini API key. If omitted, server checks GEMINI_API_KEY env/.env.",
@@ -103,38 +103,38 @@ class VerifyGeminiKeyResponse(BaseModel):
 
 AVAILABLE_MODELS: List[ModelCatalogItem] = [
     ModelCatalogItem(
-        id="gemini-2.5-flash",
-        name="Gemini 2.5 Flash",
+        id="gemini-3.5-flash",
+        name="Gemini 3.5 Flash",
         provider="gemini",
         provider_name="Google Gemini",
-        description="Google's fast, high-intelligence model with built-in thinking and generous free tier.",
-        strengths=["Free tier on Google AI Studio", "Fast low-latency analysis", "1M context window"],
+        description="Google's fast, high-intelligence model for live Gold chart analysis and SMC reasoning.",
+        strengths=["Fast low-latency analysis", "SMC & market structure", "1M context window"],
         has_reasoning=True,
         context_window="1M tokens",
         pricing="Free Tier / Low Cost",
         is_default=True,
     ),
     ModelCatalogItem(
-        id="gemini-2.5-pro",
-        name="Gemini 2.5 Pro",
+        id="gemini-3.5-flash-lite",
+        name="Gemini 3.5 Flash-Lite",
         provider="gemini",
         provider_name="Google Gemini",
-        description="Google's flagship reasoning model for deep market structure analysis and multi-timeframe confluence.",
-        strengths=["Deep reasoning", "Complex SMC analysis", "1M context window"],
-        has_reasoning=True,
-        context_window="1M tokens",
-        pricing="Standard Gemini API",
-    ),
-    ModelCatalogItem(
-        id="gemini-2.0-flash",
-        name="Gemini 2.0 Flash",
-        provider="gemini",
-        provider_name="Google Gemini",
-        description="High-speed multimodal Gemini model for rapid chart checks and Q&A.",
+        description="Ultra-fast, lightweight Gemini model ideal for instant chart Q&A and position sizing.",
         strengths=["Ultra-fast response", "Free tier supported", "1M context window"],
         has_reasoning=False,
         context_window="1M tokens",
         pricing="Free Tier / Low Cost",
+    ),
+    ModelCatalogItem(
+        id="gemini-3-flash-preview",
+        name="Gemini 3 Flash Preview",
+        provider="gemini",
+        provider_name="Google Gemini",
+        description="Next-generation Gemini Flash preview model for multi-timeframe confluence.",
+        strengths=["High reasoning quality", "Free tier supported", "1M context window"],
+        has_reasoning=True,
+        context_window="1M tokens",
+        pricing="Free Tier / Preview",
     ),
     ModelCatalogItem(
         id="local-model-e",
@@ -180,7 +180,7 @@ def get_provider_status() -> Dict[str, Any]:
         "gemini": has_gemini,
         "local": True,
         "default_provider": "gemini",
-        "default_model": "gemini-2.5-flash",
+        "default_model": "gemini-3.5-flash",
     }
 
 
