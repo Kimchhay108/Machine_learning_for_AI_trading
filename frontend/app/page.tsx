@@ -18,6 +18,7 @@ import AIAnalysisCard from '../components/AIAnalysisCard';
 import AIChatCopilot from '../components/AIChatCopilot';
 import BacktestLab from '../components/BacktestLab';
 import PaperTradingView from '../components/PaperTradingView';
+import MT5BridgeView from '../components/MT5BridgeView';
 import SettingsView from '../components/SettingsView';
 import {
   Activity,
@@ -27,6 +28,7 @@ import {
   Layers,
   LineChart,
   MessageSquare,
+  Plug,
   RefreshCw,
   Settings,
   Shield,
@@ -36,7 +38,7 @@ import {
   Zap,
 } from 'lucide-react';
 
-type TabType = 'terminal' | 'chat' | 'backtest' | 'paper' | 'settings';
+type TabType = 'terminal' | 'chat' | 'backtest' | 'paper' | 'mt5' | 'settings';
 
 export default function DashboardPage() {
   const [activeTab, setActiveTab] = useState<TabType>('terminal');
@@ -231,14 +233,15 @@ export default function DashboardPage() {
         </div>
       </header>
 
-      {/* Streamlined 5-Tab Navigation */}
+      {/* Streamlined 6-Tab Navigation */}
       <nav className="bg-dark-850 border-b border-dark-700 px-5 py-1.5 flex space-x-1 overflow-x-auto">
         {[
           { id: 'terminal', label: '1. Live AI Terminal', icon: Zap },
           { id: 'chat', label: '2. 💬 AI Copilot & Chart Chat', icon: Bot },
           { id: 'backtest', label: '3. AI Quant Lab & Backtest', icon: BarChart3 },
           { id: 'paper', label: '4. Paper Trading', icon: Wallet },
-          { id: 'settings', label: '5. Risk & Settings', icon: Settings },
+          { id: 'mt5', label: '5. 🔌 MT5 Demo Bridge', icon: Plug },
+          { id: 'settings', label: '6. Risk & Settings', icon: Settings },
         ].map((tab) => {
           const Icon = tab.icon;
           const isActive = activeTab === tab.id;
@@ -338,7 +341,19 @@ export default function DashboardPage() {
           </div>
         )}
 
-        {/* Tab 5: System Risk & Settings */}
+        {/* Tab 5: MT5 Demo Bridge */}
+        {activeTab === 'mt5' && (
+          <div className="w-full">
+            <MT5BridgeView
+              currentPrice={currentPrice}
+              timeframe={timeframe}
+              prediction={prediction}
+              candles={candles}
+            />
+          </div>
+        )}
+
+        {/* Tab 6: System Risk & Settings */}
         {activeTab === 'settings' && (
           <div className="w-full">
             <SettingsView />

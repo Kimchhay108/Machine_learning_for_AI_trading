@@ -1,0 +1,656 @@
+'use client';
+
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  MT5StatusResponse,
+  Candle,
+  PredictionResponse,
+  fetchMT5Status,
+  connectMT5,
+  disconnectMT5,
+  updateMT5RiskConfig,
+  executeMT5Order,
+  closeMT5Position,
+  runGeminiMT5Trade,
+} from '../lib/api';
+import {
+  Activity,
+  AlertTriangle,
+  Bot,
+  CheckCircle2,
+  Lock,
+  Plug,
+  Power,
+  RefreshCw,
+  Shield,
+  ShieldCheck,
+  TrendingDown,
+  TrendingUp,
+  XCircle,
+  Zap,
+} from 'lucide-react';
+
+interface MT5BridgeViewProps {
+  currentPrice?: number;
+  timeframe?: string;
+  prediction?: PredictionResponse | null;
+  candles?: Candle[];
+}
+
+export default function MT5BridgeView({
+  currentPrice = 0,
+  timeframe = 'M5',
+  prediction,
+  candles = [],
+}: MT5BridgeViewProps) {
+  const [status, setStatus] = useState<MT5StatusResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [connecting, setConnecting] = useState(false);
+
+  // Optional MT5 login credentials (leave blank to attach to already-open MT5 terminal)
+  const [login, setLogin] = useState('');
+  const [password, setPassword] = useState('');
+  const [server, setServer] = useState('');
+  const [terminalPath, setTerminalPath] = useState('');
+
+  // Risk Guard settings
+  const [maxRiskPct, setMaxRiskPct] = useState(1.0);
+  const [maxLotSize, setMaxLotSize] = useState(0.05);
+  const [minConfidence, setMinConfidence] = useState(0.65);
+  const [demoOnly, setDemoOnly] = useState(true);
+  const [savingRisk, setSavingRisk] = useState(false);
+
+  // Gemini proposal & execution
+  const [analyzing, setAnalyzing] = useState(false);
+  const [executing, setExecuting] = useState(false);
+  const [autoTrade, setAutoTrade] = useState(false);
+  const [proposal, setProposal] = useState<any>(null);
+  const [actionBanner, setActionBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const autoTimerRef = useRef<NodeJS.Timeout | null>(null);
+
+  const refreshStatus = async () => {
+    try {
+      const s = await fetchMT5Status();
+      setStatus(s);
+      if (s.risk_config) {
+        setMaxRiskPct(s.risk_config.max_risk_pct);
+        setMaxLotSize(s.risk_config.max_lot_size);
+        setMinConfidence(s.risk_config.min_confidence);
+        setDemoOnly(s.risk_config.demo_only);
+      }
+    } catch (err) {
+      console.error('MT5 status error:', err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    refreshStatus();
+    const t = setInterval(refreshStatus, 5000);
+    return () => clearInterval(t);
+  }, []);
+
+  // Optional Demo Auto-Trade Loop (runs every 60s when toggled ON)
+  useEffect(() => {
+    if (autoTimerRef.current) {
+      clearInterval(autoTimerRef.current);
+      autoTimerRef.current = null;
+    }
+    if (!autoTrade || !status?.connected) return;
+
+    const runCycle = async () => {
+      try {
+        const savedKey = typeof window !== 'undefined' ? localStorage.getItem('llm_key_gemini') || undefined : undefined;
+        const res = await runGeminiMT5Trade({
+          model: 'gemini-3.5-flash',
+          api_key: savedKey,
+          auto_execute: true,
+          current_price: currentPrice || undefined,
+          timeframe,
+          market_regime: prediction?.market_regime,
+          model_e_direction: prediction?.direction,
+          model_e_confidence: prediction?.confidence,
+          recent_candles: candles.slice(-8),
+        });
+        setProposal(res.proposal);
+        if (res.execution?.success) {
+          setActionBanner({
+            type: 'ok',
+            text: `Auto-Trade Executed: ${res.execution.direction} ${res.execution.volume} ${res.execution.symbol} @ $${res.execution.price} (Ticket #${res.execution.ticket})`,
+          });
+          refreshStatus();
+        } else if (res.execution?.error) {
+          setActionBanner({ type: 'err', text: res.execution.error });
+        }
+      } catch (e: any) {
+        setActionBanner({ type: 'err', text: e.message || 'Auto-trade cycle error' });
+      }
+    };
+
+    autoTimerRef.current = setInterval(runCycle, 60000);
+    return () => {
+      if (autoTimerRef.current) clearInterval(autoTimerRef.current);
+    };
+  }, [autoTrade, status?.connected, currentPrice, timeframe, prediction, candles]);
+
+  const handleConnect = async () => {
+    setConnecting(true);
+    setActionBanner(null);
+    try {
+      const res = await connectMT5({
+        login: login.trim() ? Number(login.trim()) : undefined,
+        password: password || undefined,
+        server: server.trim() || undefined,
+        terminal_path: terminalPath.trim() || undefined,
+      });
+      setStatus(res);
+      if (res.connected) {
+        setActionBanner({ type: 'ok', text: `Connected to MT5 (${res.account?.trade_mode} #${res.account?.login})` });
+      } else {
+        setActionBanner({ type: 'err', text: res.error || 'Could not connect to MT5 Desktop.' });
+      }
+    } catch (e: any) {
+      setActionBanner({ type: 'err', text: e.message || 'Connection failed' });
+    } finally {
+      setConnecting(false);
+    }
+  };
+
+  const handleDisconnect = async () => {
+    setAutoTrade(false);
+    await disconnectMT5();
+    refreshStatus();
+  };
+
+  const handleSaveRisk = async () => {
+    setSavingRisk(true);
+    try {
+      await updateMT5RiskConfig({
+        demo_only: demoOnly,
+        max_risk_pct: maxRiskPct,
+        max_lot_size: maxLotSize,
+        max_open_positions: 2,
+        max_spread_points: 80,
+        min_confidence: minConfidence,
+      });
+      setActionBanner({ type: 'ok', text: 'Risk Guard limits updated.' });
+      refreshStatus();
+    } catch (e: any) {
+      setActionBanner({ type: 'err', text: e.message || 'Failed to save risk config' });
+    } finally {
+      setSavingRisk(false);
+    }
+  };
+
+  const handleAskGemini = async () => {
+    setAnalyzing(true);
+    setActionBanner(null);
+    try {
+      const savedKey = typeof window !== 'undefined' ? localStorage.getItem('llm_key_gemini') || undefined : undefined;
+      const res = await runGeminiMT5Trade({
+        model: 'gemini-3.5-flash',
+        api_key: savedKey,
+        auto_execute: false,
+        current_price: currentPrice || undefined,
+        timeframe,
+        market_regime: prediction?.market_regime,
+        model_e_direction: prediction?.direction,
+        model_e_confidence: prediction?.confidence,
+        recent_candles: candles.slice(-8),
+      });
+      setProposal(res.proposal);
+    } catch (e: any) {
+      setActionBanner({ type: 'err', text: e.message || 'Gemini analysis failed' });
+    } finally {
+      setAnalyzing(false);
+    }
+  };
+
+  const handleExecuteProposal = async () => {
+    if (!proposal || (proposal.action !== 'BUY' && proposal.action !== 'SELL')) return;
+    setExecuting(true);
+    setActionBanner(null);
+    try {
+      const res = await executeMT5Order({
+        direction: proposal.action,
+        stop_loss: proposal.stop_loss,
+        take_profit: proposal.take_profit,
+        volume: proposal.suggested_lots,
+        comment: `Gemini ${Math.round((proposal.confidence || 0) * 100)}%`,
+      });
+      if (res.success) {
+        setActionBanner({
+          type: 'ok',
+          text: `MT5 Demo Order Filled: ${res.direction} ${res.volume} ${res.symbol} @ $${res.price} (Ticket #${res.ticket})`,
+        });
+        refreshStatus();
+      } else {
+        setActionBanner({ type: 'err', text: res.error || 'Order rejected' });
+      }
+    } catch (e: any) {
+      setActionBanner({ type: 'err', text: e.message || 'Execution error' });
+    } finally {
+      setExecuting(false);
+    }
+  };
+
+  const handleCloseTicket = async (ticket: number) => {
+    try {
+      const res = await closeMT5Position(ticket);
+      if (res.success) {
+        setActionBanner({ type: 'ok', text: `Closed Ticket #${ticket} at $${res.closed_price}` });
+        refreshStatus();
+      } else {
+        setActionBanner({ type: 'err', text: res.error || 'Close failed' });
+      }
+    } catch (e: any) {
+      setActionBanner({ type: 'err', text: e.message });
+    }
+  };
+
+  if (loading && !status) {
+    return (
+      <div className="bg-dark-900 border border-dark-700 rounded-xl p-8 flex items-center justify-center">
+        <Activity className="w-6 h-6 text-gold-400 animate-spin mr-2" />
+        <span className="text-sm text-gray-300 font-mono">Checking MetaTrader 5 Bridge...</span>
+      </div>
+    );
+  }
+
+  const acct = status?.account;
+  const tick = status?.symbol_tick;
+  const positions = status?.open_positions || [];
+
+  return (
+    <div className="space-y-4 max-w-6xl mx-auto">
+      {/* Banner */}
+      {actionBanner && (
+        <div
+          className={`p-3 rounded-xl border text-xs font-mono flex items-center justify-between ${
+            actionBanner.type === 'ok'
+              ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-300'
+              : 'bg-red-950/40 border-red-500/40 text-red-300'
+          }`}
+        >
+          <div className="flex items-center space-x-2">
+            {actionBanner.type === 'ok' ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            ) : (
+              <XCircle className="w-4 h-4 text-red-400 shrink-0" />
+            )}
+            <span>{actionBanner.text}</span>
+          </div>
+          <button onClick={() => setActionBanner(null)} className="text-gray-400 hover:text-white px-2">
+            ✕
+          </button>
+        </div>
+      )}
+
+      {/* Top Grid: Connection + Account Metrics */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        {/* MT5 Connection Card */}
+        <div className="lg:col-span-5 bg-dark-900 border border-dark-700 rounded-xl p-5 space-y-4">
+          <div className="flex items-center justify-between border-b border-dark-700 pb-3">
+            <div className="flex items-center space-x-2">
+              <Plug className="w-5 h-5 text-gold-400" />
+              <div>
+                <h2 className="text-xs font-bold uppercase tracking-wider text-white">
+                  MetaTrader 5 Desktop Bridge
+                </h2>
+                <span className="text-[10px] text-gray-400 font-mono">
+                  Demo-First Safety Lock Enabled
+                </span>
+              </div>
+            </div>
+            <span
+              className={`text-[10px] font-mono font-bold px-2.5 py-0.5 rounded-full border ${
+                status?.connected
+                  ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300'
+                  : 'bg-amber-950/60 border-amber-500/40 text-amber-300'
+              }`}
+            >
+              {status?.connected ? '● CONNECTED' : '○ DISCONNECTED'}
+            </span>
+          </div>
+
+          {!status?.connected ? (
+            <div className="space-y-3 text-xs">
+              <div className="bg-dark-850 border border-dark-750 rounded-lg p-3 space-y-1.5 text-[11px] text-gray-300">
+                <p className="font-bold text-gold-400">Quick Demo Setup (Windows):</p>
+                <ol className="list-decimal list-inside space-y-1">
+                  <li>Open <strong>MetaTrader 5 Desktop</strong> on this PC and log into your <strong>Demo Account</strong>.</li>
+                  <li>Click <strong>Algo Trading</strong> in MT5&apos;s top toolbar so it turns <strong>green</strong>.</li>
+                  <li>Click <strong>Connect to Open MT5 Terminal</strong> below (credentials optional if already logged in).</li>
+                </ol>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  value={login}
+                  onChange={(e) => setLogin(e.target.value)}
+                  placeholder="Demo Login ID (optional)"
+                  className="bg-dark-800 border border-dark-700 rounded-lg px-3 py-2 text-xs font-mono text-white placeholder-gray-500"
+                />
+                <input
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Password (optional)"
+                  className="bg-dark-800 border border-dark-700 rounded-lg px-3 py-2 text-xs font-mono text-white placeholder-gray-500"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  value={server}
+                  onChange={(e) => setServer(e.target.value)}
+                  placeholder="Broker Server (optional)"
+                  className="bg-dark-800 border border-dark-700 rounded-lg px-3 py-2 text-xs font-mono text-white placeholder-gray-500"
+                />
+                <input
+                  type="text"
+                  value={terminalPath}
+                  onChange={(e) => setTerminalPath(e.target.value)}
+                  placeholder="terminal64.exe path (optional)"
+                  className="bg-dark-800 border border-dark-700 rounded-lg px-3 py-2 text-xs font-mono text-white placeholder-gray-500"
+                />
+              </div>
+
+              {status?.error && (
+                <div className="p-2.5 rounded-lg bg-red-950/30 border border-red-500/40 text-[11px] text-red-300 font-mono">
+                  {status.error}
+                </div>
+              )}
+
+              <button
+                onClick={handleConnect}
+                disabled={connecting}
+                className="w-full py-2.5 rounded-lg bg-gold-500 hover:bg-gold-400 text-black font-bold text-xs uppercase tracking-wider flex items-center justify-center space-x-2 transition"
+              >
+                <Plug className={`w-4 h-4 ${connecting ? 'animate-spin' : ''}`} />
+                <span>{connecting ? 'Connecting to MT5...' : 'Connect to Open MT5 Terminal'}</span>
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="bg-dark-850 border border-dark-750 rounded-lg p-3">
+                  <span className="text-[10px] text-gray-400 block uppercase">Account Mode</span>
+                  <span className={`text-sm font-mono font-bold ${acct?.is_demo ? 'text-emerald-400' : 'text-red-400'}`}>
+                    {acct?.trade_mode} #{acct?.login}
+                  </span>
+                  <span className="text-[10px] text-gray-400 block truncate">{acct?.server}</span>
+                </div>
+
+                <div className="bg-dark-850 border border-dark-750 rounded-lg p-3">
+                  <span className="text-[10px] text-gray-400 block uppercase">Balance / Equity</span>
+                  <span className="text-sm font-mono font-bold text-white">
+                    ${acct?.balance.toLocaleString()}
+                  </span>
+                  <span className="text-[10px] text-gray-400 block font-mono">
+                    Eq: ${acct?.equity.toLocaleString()} ({acct && acct.profit >= 0 ? '+' : ''}${acct?.profit.toFixed(2)})
+                  </span>
+                </div>
+
+                <div className="bg-dark-850 border border-dark-750 rounded-lg p-3">
+                  <span className="text-[10px] text-gray-400 block uppercase">Broker Gold Quote</span>
+                  <span className="text-sm font-mono font-bold text-gold-400">
+                    {tick ? `${tick.symbol} $${tick.bid.toFixed(2)}` : 'Symbol Not Found'}
+                  </span>
+                  <span className="text-[10px] text-gray-400 block font-mono">
+                    {tick ? `Ask: $${tick.ask.toFixed(2)} • Spread: ${tick.spread_points} pts` : 'Check Market Watch'}
+                  </span>
+                </div>
+
+                <div className="bg-dark-850 border border-dark-750 rounded-lg p-3">
+                  <span className="text-[10px] text-gray-400 block uppercase">MT5 Algo Trading</span>
+                  <span className={`text-sm font-mono font-bold ${status.algo_trading_enabled ? 'text-emerald-400' : 'text-amber-400'}`}>
+                    {status.algo_trading_enabled ? 'ENABLED' : 'DISABLED'}
+                  </span>
+                  <span className="text-[10px] text-gray-400 block">
+                    {status.algo_trading_enabled ? 'Ready for orders' : 'Enable in MT5 toolbar'}
+                  </span>
+                </div>
+              </div>
+
+              <button
+                onClick={handleDisconnect}
+                className="w-full py-2 rounded-lg bg-dark-800 hover:bg-dark-750 border border-dark-700 text-gray-300 text-xs font-mono flex items-center justify-center space-x-1.5"
+              >
+                <Power className="w-3.5 h-3.5" />
+                <span>Disconnect MT5</span>
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Gemini Trade Copilot & Risk Guard */}
+        <div className="lg:col-span-7 bg-dark-900 border border-dark-700 rounded-xl p-5 space-y-4">
+          <div className="flex items-center justify-between border-b border-dark-700 pb-3">
+            <div className="flex items-center space-x-2">
+              <Bot className="w-5 h-5 text-blue-400" />
+              <div>
+                <h2 className="text-xs font-bold uppercase tracking-wider text-white">
+                  Gemini MT5 Trade Copilot & Risk Guard
+                </h2>
+                <span className="text-[10px] text-gray-400 font-mono">
+                  Gemini-3.5-Flash • Mandatory SL & Lot Clamping
+                </span>
+              </div>
+            </div>
+
+            <label className="flex items-center space-x-2 text-xs font-mono cursor-pointer bg-dark-850 px-3 py-1.5 rounded-lg border border-dark-700">
+              <input
+                type="checkbox"
+                checked={autoTrade}
+                disabled={!status?.connected}
+                onChange={(e) => setAutoTrade(e.target.checked)}
+                className="rounded bg-dark-750 border-dark-600 text-emerald-500"
+              />
+              <span className={autoTrade ? 'text-emerald-400 font-bold' : 'text-gray-400'}>
+                {autoTrade ? '● Demo Auto-Trade ON (60s)' : 'Auto-Trade OFF'}
+              </span>
+            </label>
+          </div>
+
+          {/* Risk Guard Settings Row */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+            <div className="bg-dark-850 border border-dark-750 rounded-lg p-2.5">
+              <label className="text-[10px] text-gray-400 block uppercase mb-1">Risk / Trade (%)</label>
+              <input
+                type="number"
+                step="0.1"
+                min="0.1"
+                max="5"
+                value={maxRiskPct}
+                onChange={(e) => setMaxRiskPct(Number(e.target.value))}
+                className="w-full bg-dark-800 border border-dark-700 rounded px-2 py-1 font-mono text-white"
+              />
+            </div>
+            <div className="bg-dark-850 border border-dark-750 rounded-lg p-2.5">
+              <label className="text-[10px] text-gray-400 block uppercase mb-1">Max Lot Size</label>
+              <input
+                type="number"
+                step="0.01"
+                min="0.01"
+                max="1.0"
+                value={maxLotSize}
+                onChange={(e) => setMaxLotSize(Number(e.target.value))}
+                className="w-full bg-dark-800 border border-dark-700 rounded px-2 py-1 font-mono text-white"
+              />
+            </div>
+            <div className="bg-dark-850 border border-dark-750 rounded-lg p-2.5">
+              <label className="text-[10px] text-gray-400 block uppercase mb-1">Min Confidence</label>
+              <input
+                type="number"
+                step="0.05"
+                min="0.5"
+                max="0.95"
+                value={minConfidence}
+                onChange={(e) => setMinConfidence(Number(e.target.value))}
+                className="w-full bg-dark-800 border border-dark-700 rounded px-2 py-1 font-mono text-white"
+              />
+            </div>
+            <div className="bg-dark-850 border border-dark-750 rounded-lg p-2.5 flex flex-col justify-between">
+              <label className="flex items-center space-x-1.5 text-[10px] text-emerald-400 font-bold uppercase cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={demoOnly}
+                  onChange={(e) => setDemoOnly(e.target.checked)}
+                  className="rounded bg-dark-750 border-dark-600 text-emerald-500"
+                />
+                <span>Demo-Only Lock</span>
+              </label>
+              <button
+                onClick={handleSaveRisk}
+                disabled={savingRisk}
+                className="w-full py-1 rounded bg-dark-750 hover:bg-dark-700 text-gold-300 font-mono text-[11px] border border-dark-600"
+              >
+                {savingRisk ? 'Saving...' : 'Save Guard'}
+              </button>
+            </div>
+          </div>
+
+          {/* Action Buttons */}
+          <div className="flex flex-col sm:flex-row gap-2.5">
+            <button
+              onClick={handleAskGemini}
+              disabled={analyzing}
+              className="flex-1 py-2.5 px-4 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs uppercase tracking-wider flex items-center justify-center space-x-2 transition"
+            >
+              <RefreshCw className={`w-4 h-4 ${analyzing ? 'animate-spin' : ''}`} />
+              <span>{analyzing ? 'Gemini Analyzing Market...' : '🤖 Ask Gemini for Trade Proposal'}</span>
+            </button>
+
+            <button
+              onClick={handleExecuteProposal}
+              disabled={executing || !status?.connected || !proposal || (proposal.action !== 'BUY' && proposal.action !== 'SELL')}
+              className="flex-1 py-2.5 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:bg-dark-800 disabled:text-gray-500 text-white font-bold text-xs uppercase tracking-wider flex items-center justify-center space-x-2 transition"
+            >
+              <Zap className="w-4 h-4" />
+              <span>
+                {executing
+                  ? 'Sending to MT5...'
+                  : proposal && (proposal.action === 'BUY' || proposal.action === 'SELL')
+                  ? `Execute ${proposal.action} ${proposal.suggested_lots} lots on MT5 Demo`
+                  : 'Awaiting BUY / SELL Proposal'}
+              </span>
+            </button>
+          </div>
+
+          {/* Gemini Structured Proposal Output */}
+          {proposal && (
+            <div className="bg-dark-850 border border-blue-500/30 rounded-xl p-4 space-y-2.5 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="font-mono font-bold text-blue-300 uppercase flex items-center space-x-2">
+                  {proposal.action === 'BUY' ? (
+                    <TrendingUp className="w-4 h-4 text-bull-400" />
+                  ) : proposal.action === 'SELL' ? (
+                    <TrendingDown className="w-4 h-4 text-bear-400" />
+                  ) : (
+                    <Shield className="w-4 h-4 text-gray-400" />
+                  )}
+                  <span>
+                    Gemini Decision: {proposal.action} ({Math.round((proposal.confidence || 0) * 100)}% Confidence)
+                  </span>
+                </span>
+                <span className="font-mono text-gray-400">
+                  Safe Size: <strong className="text-white">{proposal.suggested_lots} lots</strong>
+                </span>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 font-mono text-center">
+                <div className="bg-dark-900 p-2 rounded border border-dark-750">
+                  <span className="text-[10px] text-gray-400 block">Reference</span>
+                  <span className="text-gold-400 font-bold">${proposal.reference_price?.toFixed(2)}</span>
+                </div>
+                <div className="bg-dark-900 p-2 rounded border border-dark-750">
+                  <span className="text-[10px] text-bear-400 block">Stop Loss</span>
+                  <span className="text-bear-400 font-bold">${proposal.stop_loss?.toFixed(2)}</span>
+                </div>
+                <div className="bg-dark-900 p-2 rounded border border-dark-750">
+                  <span className="text-[10px] text-bull-400 block">Take Profit</span>
+                  <span className="text-bull-400 font-bold">${proposal.take_profit?.toFixed(2)}</span>
+                </div>
+              </div>
+
+              <p className="text-gray-300 text-[11px] leading-relaxed">{proposal.reason}</p>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Open MT5 Positions Table */}
+      <div className="bg-dark-900 border border-dark-700 rounded-xl p-5 space-y-3">
+        <div className="flex items-center justify-between">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-white flex items-center space-x-2">
+            <ShieldCheck className="w-4 h-4 text-emerald-400" />
+            <span>Open MT5 Positions ({positions.length})</span>
+          </h3>
+          <button
+            onClick={refreshStatus}
+            className="text-[11px] text-gray-400 hover:text-white font-mono flex items-center space-x-1"
+          >
+            <RefreshCw className="w-3 h-3" />
+            <span>Refresh</span>
+          </button>
+        </div>
+
+        {positions.length === 0 ? (
+          <p className="text-xs text-gray-400 font-mono py-4 text-center">
+            No open positions on MT5{status?.connected ? '' : ' (connect MT5 terminal above to view live trades)'}.
+          </p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs font-mono text-left">
+              <thead className="text-[10px] text-gray-400 uppercase border-b border-dark-700">
+                <tr>
+                  <th className="py-2 pr-3">Ticket</th>
+                  <th className="py-2 pr-3">Symbol</th>
+                  <th className="py-2 pr-3">Side</th>
+                  <th className="py-2 pr-3">Lots</th>
+                  <th className="py-2 pr-3">Entry</th>
+                  <th className="py-2 pr-3">Current</th>
+                  <th className="py-2 pr-3">SL / TP</th>
+                  <th className="py-2 pr-3">Profit</th>
+                  <th className="py-2 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-dark-800">
+                {positions.map((pos) => (
+                  <tr key={pos.ticket} className="text-gray-200">
+                    <td className="py-2 pr-3">#{pos.ticket}</td>
+                    <td className="py-2 pr-3 font-bold">{pos.symbol}</td>
+                    <td className={`py-2 pr-3 font-bold ${pos.type === 'BUY' ? 'text-bull-400' : 'text-bear-400'}`}>
+                      {pos.type}
+                    </td>
+                    <td className="py-2 pr-3">{pos.volume}</td>
+                    <td className="py-2 pr-3">${pos.price_open.toFixed(2)}</td>
+                    <td className="py-2 pr-3">${pos.price_current.toFixed(2)}</td>
+                    <td className="py-2 pr-3 text-[11px]">
+                      ${pos.sl.toFixed(2)} / ${pos.tp.toFixed(2)}
+                    </td>
+                    <td className={`py-2 pr-3 font-bold ${pos.profit >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                      {pos.profit >= 0 ? '+' : ''}${pos.profit.toFixed(2)}
+                    </td>
+                    <td className="py-2 text-right">
+                      <button
+                        onClick={() => handleCloseTicket(pos.ticket)}
+                        className="px-2.5 py-1 rounded bg-red-950/60 hover:bg-red-900 border border-red-500/40 text-red-300 text-[11px]"
+                      >
+                        Close
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

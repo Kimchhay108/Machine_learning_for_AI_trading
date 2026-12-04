@@ -690,3 +690,148 @@ export async function triggerPaperTick(): Promise<any> {
   return res.json();
 }
 
+// ============================================================================
+// MetaTrader 5 (MT5) Demo Bridge & Gemini Auto/Manual Execution
+// ============================================================================
+
+export interface MT5StatusResponse {
+  package_installed: boolean;
+  connected: boolean;
+  algo_trading_enabled?: boolean;
+  error?: string | null;
+  account?: {
+    login: number;
+    name: string;
+    server: string;
+    currency: string;
+    balance: number;
+    equity: number;
+    profit: number;
+    margin_free: number;
+    leverage: number;
+    trade_mode: string;
+    is_demo: boolean;
+  };
+  symbol_tick?: {
+    symbol: string;
+    bid: number;
+    ask: number;
+    spread_points: number;
+    digits: number;
+    volume_min: number;
+    volume_max: number;
+    volume_step: number;
+  };
+  open_positions?: {
+    ticket: number;
+    symbol: string;
+    type: 'BUY' | 'SELL';
+    volume: number;
+    price_open: number;
+    price_current: number;
+    sl: number;
+    tp: number;
+    profit: number;
+    magic: number;
+    comment: string;
+    time: string;
+  }[];
+  risk_config?: {
+    demo_only: boolean;
+    max_risk_pct: number;
+    max_lot_size: number;
+    max_open_positions: number;
+    max_spread_points: number;
+    min_confidence: number;
+  };
+}
+
+export async function fetchMT5Status(): Promise<MT5StatusResponse> {
+  const res = await fetch(`${API_BASE}/api/mt5/status`);
+  if (!res.ok) throw new Error('MT5 status fetch failed');
+  return res.json();
+}
+
+export async function connectMT5(payload: {
+  login?: number;
+  password?: string;
+  server?: string;
+  terminal_path?: string;
+}): Promise<MT5StatusResponse> {
+  const res = await fetch(`${API_BASE}/api/mt5/connect`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error('MT5 connect failed');
+  return res.json();
+}
+
+export async function disconnectMT5(): Promise<any> {
+  const res = await fetch(`${API_BASE}/api/mt5/disconnect`, { method: 'POST' });
+  if (!res.ok) throw new Error('MT5 disconnect failed');
+  return res.json();
+}
+
+export async function updateMT5RiskConfig(payload: {
+  demo_only: boolean;
+  max_risk_pct: number;
+  max_lot_size: number;
+  max_open_positions: number;
+  max_spread_points: number;
+  min_confidence: number;
+}): Promise<any> {
+  const res = await fetch(`${API_BASE}/api/mt5/risk-config`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error('Failed to update MT5 risk config');
+  return res.json();
+}
+
+export async function executeMT5Order(payload: {
+  direction: 'BUY' | 'SELL';
+  stop_loss: number;
+  take_profit: number;
+  volume?: number;
+  comment?: string;
+}): Promise<any> {
+  const res = await fetch(`${API_BASE}/api/mt5/order`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error('MT5 order failed');
+  return res.json();
+}
+
+export async function closeMT5Position(ticket: number): Promise<any> {
+  const res = await fetch(`${API_BASE}/api/mt5/close/${ticket}`, { method: 'POST' });
+  if (!res.ok) throw new Error('MT5 close position failed');
+  return res.json();
+}
+
+export async function runGeminiMT5Trade(payload: {
+  model?: string;
+  api_key?: string;
+  auto_execute: boolean;
+  current_price?: number;
+  timeframe?: string;
+  market_regime?: string;
+  model_e_direction?: string;
+  model_e_confidence?: number;
+  recent_candles?: any[];
+}): Promise<any> {
+  const res = await fetch(`${API_BASE}/api/mt5/gemini-trade`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Gemini MT5 trade failed' }));
+    throw new Error(err.detail || 'Gemini MT5 trade failed');
+  }
+  return res.json();
+}
+
