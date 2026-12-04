@@ -91,6 +91,7 @@ export default function MT5BridgeView({
 
   const autoTimerRef = useRef<NodeJS.Timeout | null>(null);
   const autoRunningRef = useRef<boolean>(false);
+  const riskDirtyRef = useRef<boolean>(false);
   const latestMarketRef = useRef({ currentPrice, timeframe, prediction, candles });
 
   useEffect(() => {
@@ -101,7 +102,7 @@ export default function MT5BridgeView({
     try {
       const s = await fetchMT5Status();
       setStatus(s);
-      if (s.risk_config) {
+      if (s.risk_config && !riskDirtyRef.current) {
         if (s.risk_config.trading_mode === 'scalp' || s.risk_config.trading_mode === 'standard') {
           setTradingMode(s.risk_config.trading_mode);
         }
@@ -225,6 +226,7 @@ export default function MT5BridgeView({
         max_spread_points: tradingMode === 'scalp' ? 50 : 80,
         min_confidence: minConfidence,
       });
+      riskDirtyRef.current = false;
       setActionBanner({ type: 'ok', text: 'Risk Guard limits updated.' });
       refreshStatus();
     } catch (e: any) {
@@ -654,7 +656,10 @@ export default function MT5BridgeView({
                 min="0.5"
                 max="0.95"
                 value={minConfidence}
-                onChange={(e) => setMinConfidence(Number(e.target.value))}
+                onChange={(e) => {
+                  riskDirtyRef.current = true;
+                  setMinConfidence(Number(e.target.value));
+                }}
                 className="w-full bg-dark-800 border border-dark-700 rounded px-2 py-1 font-mono text-white"
               />
             </div>
