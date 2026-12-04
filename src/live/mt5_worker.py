@@ -20,7 +20,19 @@ def run_worker(payload: Dict[str, Any]) -> Dict[str, Any]:
     if payload.get("server"):
         init_kwargs["server"] = payload["server"]
 
-    ok = mt5.initialize(**init_kwargs) if init_kwargs else mt5.initialize()
+    if payload.get("terminal_path"):
+        # Attach by path first without login/password/server so MT5 does not
+        # trigger a re-login that resets Algo Trading (trade_allowed) to False.
+        ok = mt5.initialize(path=payload["terminal_path"])
+        if ok and payload.get("login"):
+            acct = mt5.account_info()
+            if acct is None or int(acct.login) != int(payload["login"]):
+                mt5.shutdown()
+                ok = mt5.initialize(**init_kwargs)
+        elif not ok and len(init_kwargs) > 1:
+            ok = mt5.initialize(**init_kwargs)
+    else:
+        ok = mt5.initialize(**init_kwargs) if init_kwargs else mt5.initialize()
     if not ok:
         return {
             "account_id": payload.get("account_id"),
