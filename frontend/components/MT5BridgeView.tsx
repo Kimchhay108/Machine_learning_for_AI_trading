@@ -114,7 +114,7 @@ export default function MT5BridgeView({
       return;
     }
 
-    const intervalMs = tradingMode === 'scalp' ? 10000 : 60000;
+    const intervalMs = tradingMode === 'scalp' ? 20000 : 60000;
 
     const runCycle = async () => {
       if (autoRunningRef.current) return;
@@ -125,7 +125,7 @@ export default function MT5BridgeView({
         const mkt = latestMarketRef.current;
         const savedKey = typeof window !== 'undefined' ? localStorage.getItem('llm_key_gemini') || undefined : undefined;
         const res = await runGeminiMT5Trade({
-          model: 'gemini-3.5-flash',
+          model: 'gemini-3.5-flash-lite',
           api_key: savedKey,
           auto_execute: true,
           trading_mode: tradingMode,
@@ -247,7 +247,7 @@ export default function MT5BridgeView({
     try {
       const savedKey = typeof window !== 'undefined' ? localStorage.getItem('llm_key_gemini') || undefined : undefined;
       const res = await runGeminiMT5Trade({
-        model: 'gemini-3.5-flash',
+        model: 'gemini-3.5-flash-lite',
         api_key: savedKey,
         auto_execute: false,
         trading_mode: tradingMode,
@@ -511,7 +511,7 @@ export default function MT5BridgeView({
               <span className={autoTrade ? 'text-emerald-400 font-bold' : 'text-gray-400'}>
                 {autoTrade
                   ? tradingMode === 'scalp'
-                    ? '⚡ 1m Scalp Auto-Trade ON (10s)'
+                    ? '⚡ 1m Scalp Auto-Trade ON (20s)'
                     : '● Demo Auto-Trade ON (60s)'
                   : 'Auto-Trade OFF'}
               </span>
@@ -540,7 +540,7 @@ export default function MT5BridgeView({
               }`}
             >
               <Zap className="w-3.5 h-3.5" />
-              <span>⚡ 1m Scalp Mode (M1 • 10s)</span>
+              <span>⚡ 1m Scalp Mode (M1 • 20s)</span>
             </button>
           </div>
 

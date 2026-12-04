@@ -46,7 +46,7 @@ class MT5OrderRequest(BaseModel):
 
 
 class GeminiTradeRequest(BaseModel):
-    model: str = "gemini-3.5-flash"
+    model: str = "gemini-3.5-flash-lite"
     api_key: Optional[str] = None
     auto_execute: bool = False
     trading_mode: Optional[str] = None
@@ -135,12 +135,35 @@ async def gemini_analyze_and_trade(req: GeminiTradeRequest) -> Dict[str, Any]:
 
     tick = mt5_state.get("symbol_tick") or {}
     acct = mt5_state.get("account") or {}
+    open_positions = mt5_state.get("open_positions") or []
     live_bid = tick.get("bid") or req.current_price or 3550.0
     live_ask = tick.get("ask") or live_bid
     mid_price = round((live_bid + live_ask) / 2.0, 2)
 
     mode = (req.trading_mode or bridge.risk_config.trading_mode or "standard").lower().strip()
     is_scalp = mode == "scalp"
+
+    # Save Gemini Free-Tier quota: skip API call when max open positions already reached
+    if req.auto_execute and mt5_state.get("connected") and len(open_positions) >= bridge.risk_config.max_open_positions:
+        return {
+            "model": req.model,
+            "trading_mode": mode,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "proposal": {
+                "action": "HOLD",
+                "confidence": 0.0,
+                "reference_price": mid_price,
+                "stop_loss": 0.0,
+                "take_profit": 0.0,
+                "suggested_lots": 0.01,
+                "reason": f"Skipped Gemini call to save quota: already {len(open_positions)}/{bridge.risk_config.max_open_positions} open positions.",
+            },
+            "execution": {
+                "success": False,
+                "skipped": True,
+                "reason": f"Max open positions ({bridge.risk_config.max_open_positions}) reached.",
+            },
+        }
 
     # For 1-minute scalping, prefer live M1 candles from MT5 broker or real-time 1m spot feed
     candles_to_use = req.recent_candles or []
@@ -205,8 +228,12 @@ RECENT CANDLES (oldest to newest):
 {strategy_rules}
 """
 
-    clean_model = req.model.replace("models/", "").strip()
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{clean_model}:generateContent?key={api_key}"
+    requested_model = req.model.replace("models/", "").strip()
+    fallback_chain = []
+    for m_cand in [requested_model, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3-flash-preview", "gemini-3.5-flash"]:
+        if m_cand not in fallback_chain:
+            fallback_chain.append(m_cand)
+
     payload = {
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
         "generationConfig": {
@@ -216,24 +243,77 @@ RECENT CANDLES (oldest to newest):
         },
     }
 
-    async with httpx.AsyncClient(timeout=45.0) as client:
-        res = await client.post(url, headers={"Content-Type": "application/json"}, json=payload)
+    used_model = requested_model
+    proposal: Optional[Dict[str, Any]] = None
+    last_err = ""
 
-    if res.status_code != 200:
-        raise HTTPException(status_code=res.status_code, detail=f"Gemini API Error: {res.text}")
+    async with httpx.AsyncClient(timeout=35.0) as client:
+        for cand_model in fallback_chain:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{cand_model}:generateContent?key={api_key}"
+            try:
+                res = await client.post(url, headers={"Content-Type": "application/json"}, json=payload)
+                if res.status_code == 200:
+                    data = res.json()
+                    raw_text = ""
+                    candidates = data.get("candidates", [])
+                    if candidates:
+                        for p in candidates[0].get("content", {}).get("parts", []):
+                            if p.get("thought") is not True and p.get("text"):
+                                raw_text += p["text"]
+                    proposal = json.loads(raw_text)
+                    used_model = cand_model
+                    break
+                else:
+                    last_err = f"{cand_model} ({res.status_code})"
+                    logger.warning(f"Gemini model {cand_model} failed ({res.status_code}); trying next fallback...")
+            except Exception as exc:
+                last_err = f"{cand_model}: {exc}"
+                logger.warning(f"Gemini model {cand_model} exception: {exc}")
 
-    data = res.json()
-    raw_text = ""
-    candidates = data.get("candidates", [])
-    if candidates:
-        for p in candidates[0].get("content", {}).get("parts", []):
-            if p.get("thought") is not True and p.get("text"):
-                raw_text += p["text"]
+    # If all Gemini models hit Free-Tier quota (429), fall back to Local Quant M1/Model E Engine
+    if proposal is None:
+        logger.warning(f"All Gemini models unavailable ({last_err}). Using Local Quant Fallback.")
+        used_model = "local-quant-fallback"
+        m_dir = (req.model_e_direction or "WAIT").upper()
+        m_conf = float(req.model_e_confidence or 0.0)
+        # Also check last M1 candle momentum
+        if m_dir not in ("BUY", "SELL") and candles_to_use and len(candles_to_use) >= 2:
+            last_c = candles_to_use[-1]
+            prev_c = candles_to_use[-2]
+            delta = float(last_c.get("close", 0)) - float(prev_c.get("open", 0))
+            if delta >= 0.8:
+                m_dir, m_conf = "BUY", 0.68
+            elif delta <= -0.8:
+                m_dir, m_conf = "SELL", 0.68
 
-    try:
-        proposal = json.loads(raw_text)
-    except Exception:
-        raise HTTPException(status_code=500, detail=f"Gemini returned non-JSON output: {raw_text[:200]}")
+        sl_dist = 2.20 if is_scalp else 5.00
+        tp_dist = 3.20 if is_scalp else 7.50
+        if m_dir == "BUY":
+            proposal = {
+                "action": "BUY",
+                "confidence": max(m_conf, 0.65),
+                "stop_loss": round(live_ask - sl_dist, 2),
+                "take_profit": round(live_ask + tp_dist, 2),
+                "reason": f"Local Quant M1 Fallback (Gemini quota limit): Bullish momentum ({int(m_conf*100)}%).",
+            }
+        elif m_dir == "SELL":
+            proposal = {
+                "action": "SELL",
+                "confidence": max(m_conf, 0.65),
+                "stop_loss": round(live_bid + sl_dist, 2),
+                "take_profit": round(live_bid - tp_dist, 2),
+                "reason": f"Local Quant M1 Fallback (Gemini quota limit): Bearish momentum ({int(m_conf*100)}%).",
+            }
+        else:
+            proposal = {
+                "action": "HOLD",
+                "confidence": 0.0,
+                "stop_loss": 0.0,
+                "take_profit": 0.0,
+                "reason": "Local Quant Fallback (Gemini quota limit): No clear M1 momentum edge.",
+            }
+
+    clean_model = used_model
 
     action = str(proposal.get("action") or "HOLD").upper().strip()
     confidence = float(proposal.get("confidence") or 0.0)
