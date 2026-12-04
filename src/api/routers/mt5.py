@@ -29,6 +29,7 @@ class MT5ConnectRequest(BaseModel):
 
 class MT5RiskConfigRequest(BaseModel):
     demo_only: bool = True
+    trading_mode: str = Field(default="standard", description="'standard' or 'scalp'")
     max_risk_pct: float = Field(default=1.0, ge=0.1, le=5.0)
     max_lot_size: float = Field(default=0.10, ge=0.01, le=1.0)
     max_open_positions: int = Field(default=2, ge=1, le=5)
@@ -48,6 +49,7 @@ class GeminiTradeRequest(BaseModel):
     model: str = "gemini-3.5-flash"
     api_key: Optional[str] = None
     auto_execute: bool = False
+    trading_mode: Optional[str] = None
     current_price: Optional[float] = None
     timeframe: str = "M5"
     market_regime: Optional[str] = None
@@ -85,9 +87,13 @@ def mt5_disconnect() -> Dict[str, Any]:
 
 @router.post("/risk-config")
 def update_risk_config(req: MT5RiskConfigRequest) -> Dict[str, Any]:
-    """Update Risk Guard limits for MT5 trading."""
+    """Update Risk Guard limits and trading mode ('standard' or 'scalp') for MT5."""
     bridge = get_mt5_bridge()
+    mode = req.trading_mode.lower().strip()
+    if mode not in ("standard", "scalp"):
+        mode = "standard"
     bridge.risk_config.demo_only = req.demo_only
+    bridge.risk_config.trading_mode = mode
     bridge.risk_config.max_risk_pct = req.max_risk_pct
     bridge.risk_config.max_lot_size = req.max_lot_size
     bridge.risk_config.max_open_positions = req.max_open_positions
@@ -142,6 +148,26 @@ async def gemini_analyze_and_trade(req: GeminiTradeRequest) -> Dict[str, Any]:
             )
         candles_str = "\n".join(rows)
 
+    mode = (req.trading_mode or bridge.risk_config.trading_mode or "standard").lower().strip()
+    is_scalp = mode == "scalp"
+
+    if is_scalp:
+        strategy_rules = f"""MODE: ⚡ FAST SCALPING (M1/M5 Microstructure)
+RULES:
+1. Return ONLY valid JSON with keys: "action" ("BUY", "SELL", or "HOLD"), "confidence" (float 0.0-1.0), "stop_loss" (float price), "take_profit" (float price), "reason" (concise 1-2 sentence explanation).
+2. Focus on rapid intraday momentum, liquidity sweeps, and micro-candle imbalances for quick scalps.
+3. Use TIGHT Scalping Stop Loss ($1.50 to $3.50 from live price) and QUICK Take Profit (1.2x to 1.6x SL distance, e.g., $2.00 to $5.50).
+4. If spread is too wide (>50 pts) or price is chopping flat with zero momentum, choose "HOLD".
+5. For BUY: stop_loss MUST be strictly below {live_ask:.2f} and take_profit strictly above {live_ask:.2f}.
+6. For SELL: stop_loss MUST be strictly above {live_bid:.2f} and take_profit strictly below {live_bid:.2f}."""
+    else:
+        strategy_rules = f"""MODE: 🎯 STANDARD INTRADAY (M5/M15 Structure)
+RULES:
+1. Return ONLY valid JSON with keys: "action" ("BUY", "SELL", or "HOLD"), "confidence" (float 0.0-1.0), "stop_loss" (float price), "take_profit" (float price), "reason" (concise 1-2 sentence explanation).
+2. If setup is unclear or spread/risk is unfavorable, choose "HOLD".
+3. For BUY: stop_loss MUST be strictly below {live_ask:.2f} (e.g. $4-$10 below) and take_profit strictly above {live_ask:.2f} (at least 1.2x SL distance).
+4. For SELL: stop_loss MUST be strictly above {live_bid:.2f} (e.g. $4-$10 above) and take_profit strictly below {live_bid:.2f} (at least 1.2x SL distance)."""
+
     prompt = f"""You are an institutional Gold (XAUUSD) quantitative trader connected to an MT5 Demo account.
 Analyze the live market data below and return a STRICT JSON trade decision.
 
@@ -158,11 +184,7 @@ LIVE MARKET STATE:
 RECENT CANDLES (oldest to newest):
 {candles_str or 'Not provided'}
 
-RULES:
-1. Return ONLY valid JSON with keys: "action" ("BUY", "SELL", or "HOLD"), "confidence" (float 0.0-1.0), "stop_loss" (float price), "take_profit" (float price), "reason" (concise 1-2 sentence explanation).
-2. If setup is unclear or spread/risk is unfavorable, choose "HOLD".
-3. For BUY: stop_loss MUST be strictly below {live_ask:.2f} (e.g. $4-$10 below) and take_profit strictly above {live_ask:.2f} (at least 1.2x SL distance).
-4. For SELL: stop_loss MUST be strictly above {live_bid:.2f} (e.g. $4-$10 above) and take_profit strictly below {live_bid:.2f} (at least 1.2x SL distance).
+{strategy_rules}
 """
 
     clean_model = req.model.replace("models/", "").strip()
@@ -222,11 +244,12 @@ RULES:
                 stop_loss=sl,
                 take_profit=tp,
                 volume=suggested_lots,
-                comment=f"Gemini {int(confidence*100)}%",
+                comment=f"Gemini {'Scalp' if is_scalp else 'Std'} {int(confidence*100)}%",
             )
 
     return {
         "model": clean_model,
+        "trading_mode": mode,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "proposal": {
             "action": action,

@@ -54,6 +54,7 @@ export default function MT5BridgeView({
   const [terminalPath, setTerminalPath] = useState('');
 
   // Risk Guard settings
+  const [tradingMode, setTradingMode] = useState<'standard' | 'scalp'>('standard');
   const [maxRiskPct, setMaxRiskPct] = useState(1.0);
   const [maxLotSize, setMaxLotSize] = useState(0.05);
   const [minConfidence, setMinConfidence] = useState(0.65);
@@ -74,6 +75,9 @@ export default function MT5BridgeView({
       const s = await fetchMT5Status();
       setStatus(s);
       if (s.risk_config) {
+        if (s.risk_config.trading_mode === 'scalp' || s.risk_config.trading_mode === 'standard') {
+          setTradingMode(s.risk_config.trading_mode);
+        }
         setMaxRiskPct(s.risk_config.max_risk_pct);
         setMaxLotSize(s.risk_config.max_lot_size);
         setMinConfidence(s.risk_config.min_confidence);
@@ -92,13 +96,15 @@ export default function MT5BridgeView({
     return () => clearInterval(t);
   }, []);
 
-  // Optional Demo Auto-Trade Loop (runs every 60s when toggled ON)
+  // Optional Demo Auto-Trade Loop (15s in Scalp Mode, 60s in Standard Mode)
   useEffect(() => {
     if (autoTimerRef.current) {
       clearInterval(autoTimerRef.current);
       autoTimerRef.current = null;
     }
     if (!autoTrade || !status?.connected) return;
+
+    const intervalMs = tradingMode === 'scalp' ? 15000 : 60000;
 
     const runCycle = async () => {
       try {
@@ -107,8 +113,9 @@ export default function MT5BridgeView({
           model: 'gemini-3.5-flash',
           api_key: savedKey,
           auto_execute: true,
+          trading_mode: tradingMode,
           current_price: currentPrice || undefined,
-          timeframe,
+          timeframe: tradingMode === 'scalp' ? 'M1' : timeframe,
           market_regime: prediction?.market_regime,
           model_e_direction: prediction?.direction,
           model_e_confidence: prediction?.confidence,
@@ -118,7 +125,7 @@ export default function MT5BridgeView({
         if (res.execution?.success) {
           setActionBanner({
             type: 'ok',
-            text: `Auto-Trade Executed: ${res.execution.direction} ${res.execution.volume} ${res.execution.symbol} @ $${res.execution.price} (Ticket #${res.execution.ticket})`,
+            text: `${tradingMode === 'scalp' ? '⚡ Scalp' : 'Auto-Trade'} Executed: ${res.execution.direction} ${res.execution.volume} ${res.execution.symbol} @ $${res.execution.price} (Ticket #${res.execution.ticket})`,
           });
           refreshStatus();
         } else if (res.execution?.error) {
@@ -129,11 +136,11 @@ export default function MT5BridgeView({
       }
     };
 
-    autoTimerRef.current = setInterval(runCycle, 60000);
+    autoTimerRef.current = setInterval(runCycle, intervalMs);
     return () => {
       if (autoTimerRef.current) clearInterval(autoTimerRef.current);
     };
-  }, [autoTrade, status?.connected, currentPrice, timeframe, prediction, candles]);
+  }, [autoTrade, tradingMode, status?.connected, currentPrice, timeframe, prediction, candles]);
 
   const handleConnect = async () => {
     setConnecting(true);
@@ -164,15 +171,42 @@ export default function MT5BridgeView({
     refreshStatus();
   };
 
+  const handleModeSwitch = async (nextMode: 'standard' | 'scalp') => {
+    setTradingMode(nextMode);
+    setProposal(null);
+    const nextSpread = nextMode === 'scalp' ? 50 : 80;
+    try {
+      await updateMT5RiskConfig({
+        demo_only: demoOnly,
+        trading_mode: nextMode,
+        max_risk_pct: maxRiskPct,
+        max_lot_size: maxLotSize,
+        max_open_positions: 2,
+        max_spread_points: nextSpread,
+        min_confidence: minConfidence,
+      });
+      setActionBanner({
+        type: 'ok',
+        text:
+          nextMode === 'scalp'
+            ? '⚡ Switched to Gemini AI Scalp Mode (M1/M5 tight SL $1.50–$3.50, 15s auto-loop).'
+            : '🎯 Switched to Standard Intraday Mode (M5/M15 structure, 60s auto-loop).',
+      });
+    } catch (e) {
+      // keep local UI state even if offline
+    }
+  };
+
   const handleSaveRisk = async () => {
     setSavingRisk(true);
     try {
       await updateMT5RiskConfig({
         demo_only: demoOnly,
+        trading_mode: tradingMode,
         max_risk_pct: maxRiskPct,
         max_lot_size: maxLotSize,
         max_open_positions: 2,
-        max_spread_points: 80,
+        max_spread_points: tradingMode === 'scalp' ? 50 : 80,
         min_confidence: minConfidence,
       });
       setActionBanner({ type: 'ok', text: 'Risk Guard limits updated.' });
@@ -193,8 +227,9 @@ export default function MT5BridgeView({
         model: 'gemini-3.5-flash',
         api_key: savedKey,
         auto_execute: false,
+        trading_mode: tradingMode,
         current_price: currentPrice || undefined,
-        timeframe,
+        timeframe: tradingMode === 'scalp' ? 'M1' : timeframe,
         market_regime: prediction?.market_regime,
         model_e_direction: prediction?.direction,
         model_e_confidence: prediction?.confidence,
@@ -451,9 +486,39 @@ export default function MT5BridgeView({
                 className="rounded bg-dark-750 border-dark-600 text-emerald-500"
               />
               <span className={autoTrade ? 'text-emerald-400 font-bold' : 'text-gray-400'}>
-                {autoTrade ? '● Demo Auto-Trade ON (60s)' : 'Auto-Trade OFF'}
+                {autoTrade
+                  ? tradingMode === 'scalp'
+                    ? '⚡ Scalp Auto-Trade ON (15s)'
+                    : '● Demo Auto-Trade ON (60s)'
+                  : 'Auto-Trade OFF'}
               </span>
             </label>
+          </div>
+
+          {/* Strategy Mode Selector (Standard vs Gemini AI Scalp) */}
+          <div className="grid grid-cols-2 gap-2 p-1 bg-dark-850 border border-dark-750 rounded-xl">
+            <button
+              onClick={() => handleModeSwitch('standard')}
+              className={`py-2 px-3 rounded-lg text-xs font-mono font-bold flex items-center justify-center space-x-2 transition ${
+                tradingMode === 'standard'
+                  ? 'bg-dark-700 text-gold-400 border border-gold-500/40 shadow-sm'
+                  : 'text-gray-400 hover:text-gray-200'
+              }`}
+            >
+              <Shield className="w-3.5 h-3.5" />
+              <span>🎯 Standard Intraday (M5/M15 • 60s)</span>
+            </button>
+            <button
+              onClick={() => handleModeSwitch('scalp')}
+              className={`py-2 px-3 rounded-lg text-xs font-mono font-bold flex items-center justify-center space-x-2 transition ${
+                tradingMode === 'scalp'
+                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/50 shadow-sm'
+                  : 'text-gray-400 hover:text-gray-200'
+              }`}
+            >
+              <Zap className="w-3.5 h-3.5" />
+              <span>⚡ AI Scalp Mode (M1/M5 • 15s)</span>
+            </button>
           </div>
 
           {/* Risk Guard Settings Row */}

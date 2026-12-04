@@ -35,6 +35,7 @@ GOLD_SYMBOL_CANDIDATES = [
 @dataclass
 class RiskGuardConfig:
     demo_only: bool = True
+    trading_mode: str = "standard"  # "standard" or "scalp"
     max_risk_pct: float = 1.0
     max_lot_size: float = 0.10
     max_open_positions: int = 2
@@ -144,6 +145,7 @@ class MT5Bridge:
                 "error": self._last_error,
                 "risk_config": {
                     "demo_only": self.risk_config.demo_only,
+                    "trading_mode": self.risk_config.trading_mode,
                     "max_risk_pct": self.risk_config.max_risk_pct,
                     "max_lot_size": self.risk_config.max_lot_size,
                     "max_open_positions": self.risk_config.max_open_positions,
@@ -227,6 +229,7 @@ class MT5Bridge:
             "open_positions": positions,
             "risk_config": {
                 "demo_only": self.risk_config.demo_only,
+                "trading_mode": self.risk_config.trading_mode,
                 "max_risk_pct": self.risk_config.max_risk_pct,
                 "max_lot_size": self.risk_config.max_lot_size,
                 "max_open_positions": self.risk_config.max_open_positions,

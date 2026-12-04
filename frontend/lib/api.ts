@@ -738,6 +738,7 @@ export interface MT5StatusResponse {
   }[];
   risk_config?: {
     demo_only: boolean;
+    trading_mode?: 'standard' | 'scalp';
     max_risk_pct: number;
     max_lot_size: number;
     max_open_positions: number;
@@ -775,6 +776,7 @@ export async function disconnectMT5(): Promise<any> {
 
 export async function updateMT5RiskConfig(payload: {
   demo_only: boolean;
+  trading_mode: 'standard' | 'scalp';
   max_risk_pct: number;
   max_lot_size: number;
   max_open_positions: number;
@@ -816,6 +818,7 @@ export async function runGeminiMT5Trade(payload: {
   model?: string;
   api_key?: string;
   auto_execute: boolean;
+  trading_mode?: 'standard' | 'scalp';
   current_price?: number;
   timeframe?: string;
   market_regime?: string;
