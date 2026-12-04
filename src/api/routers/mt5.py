@@ -263,6 +263,79 @@ def close_mt5_position(ticket: int) -> Dict[str, Any]:
     return get_mt5_bridge().close_position(ticket)
 
 
+def _compute_m1_scalp_indicators(candles: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Compute institutional M1 scalping metrics (EMA 9/21, RSI 7, ATR 14, 15m Swing Liquidity Sweep)."""
+    if not candles or len(candles) < 5:
+        return {}
+
+    closes = [float(c.get("close", 0)) for c in candles]
+    highs = [float(c.get("high", 0)) for c in candles]
+    lows = [float(c.get("low", 0)) for c in candles]
+
+    def _ema(vals: List[float], period: int) -> float:
+        if len(vals) < period:
+            return sum(vals) / len(vals)
+        k = 2.0 / (period + 1)
+        e = sum(vals[:period]) / period
+        for v in vals[period:]:
+            e = (v * k) + (e * (1.0 - k))
+        return round(e, 2)
+
+    ema9 = _ema(closes, 9)
+    ema21 = _ema(closes, 21)
+    ema_diff = round(ema9 - ema21, 2)
+    ema_trend = "BULLISH" if ema_diff > 0.25 else ("BEARISH" if ema_diff < -0.25 else "CHOPPY/FLAT")
+
+    # Fast RSI(7) for 1m scalping
+    rsi_period = min(7, len(closes) - 1)
+    gains, losses = [], []
+    for i in range(-rsi_period, 0):
+        diff = closes[i] - closes[i - 1]
+        gains.append(max(0.0, diff))
+        losses.append(max(0.0, -diff))
+    avg_g = sum(gains) / rsi_period
+    avg_l = sum(losses) / rsi_period
+    rsi7 = round(100.0 - (100.0 / (1.0 + (avg_g / avg_l))), 1) if avg_l > 0 else 100.0
+
+    # ATR(14) on M1
+    atr_period = min(14, len(candles) - 1)
+    trs = []
+    for i in range(-atr_period, 0):
+        tr = max(
+            highs[i] - lows[i],
+            abs(highs[i] - closes[i - 1]),
+            abs(lows[i] - closes[i - 1]),
+        )
+        trs.append(tr)
+    atr14 = round(sum(trs) / len(trs), 2) if trs else 1.20
+
+    # 15-bar Swing High / Low & Liquidity Sweep detection
+    lookback = min(15, len(candles) - 2)
+    sweep_signal = "NONE"
+    swing_high_15 = max(highs[:-1]) if len(highs) > 1 else highs[-1]
+    swing_low_15 = min(lows[:-1]) if len(lows) > 1 else lows[-1]
+    if lookback >= 5:
+        prior_high = max(highs[-lookback - 2 : -2])
+        prior_low = min(lows[-lookback - 2 : -2])
+        swing_high_15 = round(prior_high, 2)
+        swing_low_15 = round(prior_low, 2)
+        if highs[-1] > prior_high and closes[-1] < prior_high:
+            sweep_signal = "BEARISH_SWEEP (Stop-hunt above 15m high rejected)"
+        elif lows[-1] < prior_low and closes[-1] > prior_low:
+            sweep_signal = "BULLISH_SWEEP (Stop-hunt below 15m low rejected)"
+
+    return {
+        "ema9": ema9,
+        "ema21": ema21,
+        "ema_trend": ema_trend,
+        "rsi7": rsi7,
+        "atr14": atr14,
+        "swing_high_15": swing_high_15,
+        "swing_low_15": swing_low_15,
+        "sweep_signal": sweep_signal,
+    }
+
+
 @router.post("/gemini-trade")
 async def gemini_analyze_and_trade(req: GeminiTradeRequest) -> Dict[str, Any]:
     """Ask Google Gemini to propose a structured Gold trade, validate via Risk Guard, and optionally execute on MT5 Demo."""
@@ -308,16 +381,16 @@ async def gemini_analyze_and_trade(req: GeminiTradeRequest) -> Dict[str, Any]:
             },
         }
 
-    # For 1-minute scalping, prefer live M1 candles from MT5 broker or real-time 1m spot feed
+    # For 1-minute scalping, fetch 30 live M1 candles from MT5 broker or real-time 1m spot feed
     candles_to_use = req.recent_candles or []
     if is_scalp:
-        mt5_m1 = bridge.get_recent_m1_candles(12)
+        mt5_m1 = bridge.get_recent_m1_candles(30)
         if mt5_m1:
             candles_to_use = mt5_m1
         else:
             try:
                 from src.api.routers.market import fetch_live_realtime_gold_candles
-                live_m1 = fetch_live_realtime_gold_candles(timeframe="M1", limit=12)
+                live_m1 = fetch_live_realtime_gold_candles(timeframe="M1", limit=30)
                 if live_m1:
                     candles_to_use = [
                         {"open": c.open, "high": c.high, "low": c.low, "close": c.close}
@@ -325,6 +398,8 @@ async def gemini_analyze_and_trade(req: GeminiTradeRequest) -> Dict[str, Any]:
                     ]
             except Exception:
                 pass
+
+    m1_stats = _compute_m1_scalp_indicators(candles_to_use) if is_scalp else {}
 
     candles_str = ""
     if candles_to_use:
@@ -335,15 +410,33 @@ async def gemini_analyze_and_trade(req: GeminiTradeRequest) -> Dict[str, Any]:
             )
         candles_str = "\n".join(rows)
 
+    m1_stats_str = ""
+    if m1_stats:
+        m1_stats_str = (
+            f"\nCOMPUTED M1 SCALP INDICATORS:\n"
+            f"- EMA 9 / EMA 21: ${m1_stats['ema9']:.2f} / ${m1_stats['ema21']:.2f} (Trend: {m1_stats['ema_trend']})\n"
+            f"- Fast RSI(7): {m1_stats['rsi7']} (Avoid buying >78 or selling <22)\n"
+            f"- M1 Volatility ATR(14): ${m1_stats['atr14']:.2f}\n"
+            f"- 15-Bar Swing High / Low: ${m1_stats['swing_high_15']:.2f} / ${m1_stats['swing_low_15']:.2f}\n"
+            f"- Liquidity Sweep Detector: {m1_stats['sweep_signal']}\n"
+        )
+
     if is_scalp:
-        strategy_rules = f"""MODE: ⚡ 1-MINUTE (M1) FAST SCALPING
-RULES:
-1. Return ONLY valid JSON with keys: "action" ("BUY", "SELL", or "HOLD"), "confidence" (float 0.0-1.0), "stop_loss" (float price), "take_profit" (float price), "reason" (concise 1-2 sentence explanation).
-2. Analyze the 1-minute (M1) candles above for micro-momentum bursts, 1m liquidity sweeps, or immediate trend continuation.
-3. Use TIGHT 1m Scalping Stop Loss ($1.50 to $3.00 from live price) and QUICK Take Profit (1.2x to 1.5x SL distance, e.g., $2.00 to $4.50).
-4. Current spread is ${abs(live_ask - live_bid):.2f}. Only choose "HOLD" if spread > $0.60 or 1m candles are completely flat with zero directional edge.
-5. For BUY: stop_loss MUST be strictly below {live_ask:.2f} and take_profit strictly above {live_ask:.2f}.
-6. For SELL: stop_loss MUST be strictly above {live_bid:.2f} and take_profit strictly below {live_bid:.2f}."""
+        atr_val = m1_stats.get("atr14", 1.2)
+        dyn_sl = round(min(3.50, max(1.30, atr_val * 1.5)), 2)
+        dyn_tp = round(dyn_sl * 1.6, 2)
+        strategy_rules = f"""MODE: ⚡ INSTITUTIONAL 1-MINUTE (M1) GOLD SCALPING PLAYBOOK
+Select the highest-probability setup from these 3 institutional M1 strategies:
+1. LIQUIDITY SWEEP REVERSAL (ICT Turtle Soup): If Liquidity Sweep Detector shows BULLISH_SWEEP or BEARISH_SWEEP, enter reversal with SL behind the sweep wick.
+2. EMA 9/21 TREND PULLBACK: If EMA Trend is BULLISH (EMA 9 > EMA 21) and price pulls back near EMA 9/21 with RSI(7) between 38-65 -> BUY. If BEARISH (EMA 9 < EMA 21) and RSI(7) between 35-62 -> SELL.
+3. MOMENTUM DISPLACEMENT BREAKOUT: Strong M1 body close breaking 15-bar high/low with aligned EMA 9/21.
+
+STRICT RULES:
+- Return ONLY valid JSON: {{"action": "BUY"|"SELL"|"HOLD", "confidence": float(0.0-1.0), "stop_loss": float, "take_profit": float, "reason": "Name the strategy used + 1 concise sentence"}}.
+- Anti-Chop Filter: If EMA Trend is CHOPPY/FLAT and Liquidity Sweep is NONE, or spread (${abs(live_ask - live_bid):.2f}) > $0.60, return "HOLD".
+- Dynamic ATR Calibration: Use ~${dyn_sl:.2f} Stop Loss and ~${dyn_tp:.2f} Take Profit (>= 1.5:1 R:R).
+- For BUY: stop_loss MUST be strictly below {live_ask:.2f} and take_profit strictly above {live_ask:.2f}.
+- For SELL: stop_loss MUST be strictly above {live_bid:.2f} and take_profit strictly below {live_bid:.2f}."""
     else:
         strategy_rules = f"""MODE: 🎯 STANDARD INTRADAY (M5/M15 Structure)
 RULES:
@@ -367,7 +460,7 @@ LIVE MARKET STATE:
 
 RECENT CANDLES (oldest to newest):
 {candles_str or 'Not provided'}
-
+{m1_stats_str}
 {strategy_rules}
 """
 
