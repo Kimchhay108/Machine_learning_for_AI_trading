@@ -194,23 +194,28 @@ def get_mt5_journal(limit: int = 30, sync: bool = True) -> Dict[str, Any]:
 
 
 async def _autonomous_trade_loop() -> None:
-    """Background loop that continuously monitors MT5 and lets AI execute trades autonomously."""
+    """Background loop: 5s local Auto-Breakeven & deal sync + configurable Gemini AI analysis."""
     logger.info(
-        f"Autonomous AI Trader STARTED (mode={_auto_trader.trading_mode}, interval={_auto_trader.interval_seconds}s)"
+        f"Autonomous AI Trader STARTED (mode={_auto_trader.trading_mode}, ai_interval={_auto_trader.interval_seconds}s, breakeven=5s)"
     )
     _auto_trader.add_log(
         "info",
-        f"Autonomous AI Trader started ({_auto_trader.trading_mode.upper()} mode, every {_auto_trader.interval_seconds}s).",
+        f"Autonomous AI Trader started ({_auto_trader.trading_mode.upper()} mode • 5s Auto-Breakeven + {_auto_trader.interval_seconds}s AI).",
     )
+    last_ai_ts = 0.0
     while _auto_trader.running:
         try:
             bridge = get_mt5_bridge()
             mt5_state = bridge.get_status()
-            _auto_trader.last_check_at = datetime.now(timezone.utc).strftime("%H:%M:%S UTC")
+            now_ts = time.time()
+            run_ai_cycle = (now_ts - last_ai_ts) >= _auto_trader.interval_seconds
 
             if not mt5_state.get("connected"):
-                _auto_trader.last_action = "WAITING_MT5"
-                _auto_trader.add_log("warn", "MT5 terminal disconnected — waiting for connection.")
+                if run_ai_cycle:
+                    last_ai_ts = now_ts
+                    _auto_trader.last_check_at = datetime.now(timezone.utc).strftime("%H:%M:%S UTC")
+                    _auto_trader.last_action = "WAITING_MT5"
+                    _auto_trader.add_log("warn", "MT5 terminal disconnected — waiting for connection.")
             else:
                 all_open = bridge.get_all_accounts_positions()
 
@@ -225,7 +230,7 @@ async def _autonomous_trade_loop() -> None:
                         logger.warning(f"Failed to sync closed deals: {sync_exc}")
                 _auto_trader.prev_open_count = len(all_open)
 
-                # 1. Auto-Breakeven Protection (+0.8R -> move SL to Entry + $0.25)
+                # 1. Fast 5s Local Auto-Breakeven Protection (+0.8R -> move SL to Entry ± $0.25, 0 API calls)
                 for p in all_open:
                     sl = float(p.get("sl") or 0.0)
                     entry = float(p.get("price_open") or 0.0)
@@ -247,66 +252,70 @@ async def _autonomous_trade_loop() -> None:
                             if m_res.get("success"):
                                 _auto_trader.add_log("trade", f"[AUTO-BREAKEVEN] Moved SELL #{p['ticket']} SL to ${be_sl:.2f} (+0.8R locked)")
 
-                # 2. Manage & optionally auto-close open positions based on live market view
-                if len(all_open) > 0 and _auto_trader.auto_close_enabled:
-                    mgr_res = await gemini_manage_open_positions(
-                        GeminiManageRequest(
-                            model=_auto_trader.model,
-                            api_key=_auto_trader.api_key,
-                            auto_execute=True,
-                            trading_mode=_auto_trader.trading_mode,
+                if run_ai_cycle:
+                    last_ai_ts = now_ts
+                    _auto_trader.last_check_at = datetime.now(timezone.utc).strftime("%H:%M:%S UTC")
+
+                    # 2. Manage & optionally auto-close open positions based on live market view
+                    if len(all_open) > 0 and _auto_trader.auto_close_enabled:
+                        mgr_res = await gemini_manage_open_positions(
+                            GeminiManageRequest(
+                                model=_auto_trader.model,
+                                api_key=_auto_trader.api_key,
+                                auto_execute=True,
+                                trading_mode=_auto_trader.trading_mode,
+                            )
                         )
-                    )
-                    for d in mgr_res.get("decisions") or []:
-                        if d.get("closed"):
-                            _auto_trader.trades_closed += 1
-                            _auto_trader.last_action = f"CLOSED #{d.get('ticket')}"
-                            _auto_trader.add_log(
-                                "trade",
-                                f"[{mgr_res.get('model')}] AI CLOSED #{d.get('ticket')} (P&L ${d.get('profit', 0):+.2f}) — {d.get('reason')}",
-                            )
+                        for d in mgr_res.get("decisions") or []:
+                            if d.get("closed"):
+                                _auto_trader.trades_closed += 1
+                                _auto_trader.last_action = f"CLOSED #{d.get('ticket')}"
+                                _auto_trader.add_log(
+                                    "trade",
+                                    f"[{mgr_res.get('model')}] AI CLOSED #{d.get('ticket')} (P&L ${d.get('profit', 0):+.2f}) — {d.get('reason')}",
+                                )
 
-                # 3. Check for new entry if slot available
-                req = GeminiTradeRequest(
-                    model=_auto_trader.model,
-                    api_key=_auto_trader.api_key,
-                    auto_execute=True,
-                    trading_mode=_auto_trader.trading_mode,
-                    timeframe="M1" if _auto_trader.trading_mode == "scalp" else "M5",
-                )
-                result = await gemini_analyze_and_trade(req)
-                prop = result.get("proposal") or {}
-                exe = result.get("execution") or {}
-                action = prop.get("action", "HOLD")
-                conf = int((prop.get("confidence") or 0) * 100)
-                used_m = result.get("model", _auto_trader.model)
-
-                if exe.get("success"):
-                    acct_results = exe.get("accounts_results") or [exe]
-                    for ar in acct_results:
-                        if ar.get("success"):
-                            _auto_trader.trades_executed += 1
-                            _auto_trader.last_action = f"EXECUTED {ar.get('direction')} #{ar.get('ticket')}"
-                            _auto_trader.add_log(
-                                "trade",
-                                f"[{used_m}] [{ar.get('account_label', 'MT5')}] EXECUTED {ar.get('direction')} {ar.get('volume')} {ar.get('symbol')} @ ${ar.get('price')} (SL ${ar.get('sl')}, TP ${ar.get('tp')}) | Ticket #{ar.get('ticket')}",
-                            )
-                        elif ar.get("error"):
-                            _auto_trader.add_log("warn", f"[{ar.get('account_label', 'MT5')}] {ar.get('error')}")
-                elif exe.get("skipped"):
-                    _auto_trader.last_action = f"{action} ({conf}%) - Skipped"
-                    _auto_trader.add_log(
-                        "skip",
-                        f"[{used_m}] {action} ({conf}%): {exe.get('reason')}",
+                    # 3. Check for new entry if slot available
+                    req = GeminiTradeRequest(
+                        model=_auto_trader.model,
+                        api_key=_auto_trader.api_key,
+                        auto_execute=True,
+                        trading_mode=_auto_trader.trading_mode,
+                        timeframe="M1" if _auto_trader.trading_mode == "scalp" else "M5",
                     )
-                elif exe.get("error"):
-                    _auto_trader.last_action = "BLOCKED"
-                    _auto_trader.add_log("warn", f"Blocked: {exe.get('error')}")
+                    result = await gemini_analyze_and_trade(req)
+                    prop = result.get("proposal") or {}
+                    exe = result.get("execution") or {}
+                    action = prop.get("action", "HOLD")
+                    conf = int((prop.get("confidence") or 0) * 100)
+                    used_m = result.get("model", _auto_trader.model)
+
+                    if exe.get("success"):
+                        acct_results = exe.get("accounts_results") or [exe]
+                        for ar in acct_results:
+                            if ar.get("success"):
+                                _auto_trader.trades_executed += 1
+                                _auto_trader.last_action = f"EXECUTED {ar.get('direction')} #{ar.get('ticket')}"
+                                _auto_trader.add_log(
+                                    "trade",
+                                    f"[{used_m}] [{ar.get('account_label', 'MT5')}] EXECUTED {ar.get('direction')} {ar.get('volume')} {ar.get('symbol')} @ ${ar.get('price')} (SL ${ar.get('sl')}, TP ${ar.get('tp')}) | Ticket #{ar.get('ticket')}",
+                                )
+                            elif ar.get("error"):
+                                _auto_trader.add_log("warn", f"[{ar.get('account_label', 'MT5')}] {ar.get('error')}")
+                    elif exe.get("skipped"):
+                        _auto_trader.last_action = f"{action} ({conf}%) - Skipped"
+                        _auto_trader.add_log(
+                            "skip",
+                            f"[{used_m}] {action} ({conf}%): {exe.get('reason')}",
+                        )
+                    elif exe.get("error"):
+                        _auto_trader.last_action = "BLOCKED"
+                        _auto_trader.add_log("warn", f"Blocked: {exe.get('error')}")
         except Exception as exc:
             logger.warning(f"Autonomous AI Trader cycle error: {exc}")
             _auto_trader.add_log("error", f"Cycle error: {str(exc)[:140]}")
 
-        await asyncio.sleep(_auto_trader.interval_seconds)
+        await asyncio.sleep(5)
 
     logger.info("Autonomous AI Trader STOPPED.")
 

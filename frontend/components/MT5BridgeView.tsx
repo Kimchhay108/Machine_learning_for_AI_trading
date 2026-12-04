@@ -74,6 +74,7 @@ export default function MT5BridgeView({
   const [executing, setExecuting] = useState(false);
   const [reviewingPositions, setReviewingPositions] = useState(false);
   const [autoTrade, setAutoTrade] = useState(false);
+  const [aiIntervalSec, setAiIntervalSec] = useState<number>(20);
 
   // Multi-account form state
   const [accLabel, setAccLabel] = useState('');
@@ -111,6 +112,9 @@ export default function MT5BridgeView({
       }
       if (s.auto_trader) {
         setAutoTrade(Boolean(s.auto_trader.running));
+        if (s.auto_trader.interval_seconds) {
+          setAiIntervalSec(s.auto_trader.interval_seconds);
+        }
       }
       fetchMT5Journal(false, 12).then(setJournal).catch(() => {});
     } catch (err) {
@@ -135,13 +139,13 @@ export default function MT5BridgeView({
           trading_mode: tradingMode,
           model: 'gemini-3.5-flash-lite',
           api_key: savedKey,
-          interval_seconds: tradingMode === 'scalp' ? 20 : 60,
+          interval_seconds: aiIntervalSec,
           auto_close_enabled: true,
         });
         setAutoTrade(true);
         setActionBanner({
           type: 'ok',
-          text: `🤖 Autonomous AI Trader STARTED (${tradingMode === 'scalp' ? '1m Scalp • 20s' : 'Standard • 60s'}). Running 24/7 on backend!`,
+          text: `🤖 Autonomous AI Trader STARTED (${tradingMode === 'scalp' ? '1m Scalp' : 'Standard'} • 5s Breakeven + ${aiIntervalSec}s AI). Running 24/7 on backend!`,
         });
       } else {
         await stopMT5AutoTrader();
@@ -558,22 +562,36 @@ export default function MT5BridgeView({
               </div>
             </div>
 
-            <label className="flex items-center space-x-2 text-xs font-mono cursor-pointer bg-dark-850 px-3 py-1.5 rounded-lg border border-dark-700">
-              <input
-                type="checkbox"
-                checked={autoTrade}
-                disabled={!status?.connected}
-                onChange={(e) => handleToggleAutoTrade(e.target.checked)}
-                className="rounded bg-dark-750 border-dark-600 text-emerald-500"
-              />
-              <span className={autoTrade ? 'text-emerald-400 font-bold' : 'text-gray-400'}>
-                {autoTrade
-                  ? tradingMode === 'scalp'
-                    ? '⚡ Autonomous 1m Scalp ON (20s)'
-                    : '● Autonomous Trade ON (60s)'
-                  : 'Autonomous AI OFF'}
-              </span>
-            </label>
+            <div className="flex items-center space-x-2">
+              <select
+                value={aiIntervalSec}
+                disabled={autoTrade}
+                onChange={(e) => setAiIntervalSec(Number(e.target.value))}
+                title="Gemini AI analysis interval (Auto-Breakeven always runs every 5s)"
+                className="bg-dark-850 border border-dark-700 rounded-lg px-2 py-1.5 text-xs font-mono text-gray-200 disabled:opacity-50"
+              >
+                <option value={15}>AI: 15s</option>
+                <option value={20}>AI: 20s</option>
+                <option value={30}>AI: 30s</option>
+                <option value={60}>AI: 60s</option>
+              </select>
+              <label className="flex items-center space-x-2 text-xs font-mono cursor-pointer bg-dark-850 px-3 py-1.5 rounded-lg border border-dark-700">
+                <input
+                  type="checkbox"
+                  checked={autoTrade}
+                  disabled={!status?.connected}
+                  onChange={(e) => handleToggleAutoTrade(e.target.checked)}
+                  className="rounded bg-dark-750 border-dark-600 text-emerald-500"
+                />
+                <span className={autoTrade ? 'text-emerald-400 font-bold' : 'text-gray-400'}>
+                  {autoTrade
+                    ? tradingMode === 'scalp'
+                      ? `⚡ 1m Scalp ON (5s BE / ${aiIntervalSec}s AI)`
+                      : `● Standard ON (5s BE / ${aiIntervalSec}s AI)`
+                    : 'Autonomous AI OFF'}
+                </span>
+              </label>
+            </div>
           </div>
 
           {/* Strategy Mode Selector (Standard vs Gemini AI Scalp) */}
