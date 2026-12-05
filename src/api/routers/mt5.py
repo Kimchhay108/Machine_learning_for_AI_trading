@@ -770,6 +770,12 @@ async def gemini_analyze_and_trade(req: GeminiTradeRequest) -> Dict[str, Any]:
         else:
             dyn_sl = round(min(400.0, max(40.0, atr_val * 1.5)), 2)
         dyn_tp = round(dyn_sl * 1.6, disp_digits)
+        active_training = bridge.risk_config.min_confidence <= 0.50
+        chop_rule = (
+            f"- Active Data-Collection Mode (Min Confidence {int(bridge.risk_config.min_confidence * 100)}%): Take valid M1 momentum, EMA pullback, RSI bounce, or liquidity sweep setups in the direction of short-term M1 flow; only return \"HOLD\" if spread ({abs(live_ask - live_bid):.{disp_digits}f}) > {max_scalp_spread:.{disp_digits}f} or price action is completely flat/dead."
+            if active_training
+            else f"- Anti-Chop Filter: If EMA Trend is CHOPPY/FLAT and Liquidity Sweep is NONE, or spread ({abs(live_ask - live_bid):.{disp_digits}f}) > {max_scalp_spread:.{disp_digits}f}, return \"HOLD\"."
+        )
         strategy_rules = f"""MODE: ⚡ INSTITUTIONAL 1-MINUTE (M1) {active_inst} SCALPING PLAYBOOK
 Select the highest-probability setup from these 3 institutional M1 strategies:
 1. LIQUIDITY SWEEP REVERSAL (ICT Turtle Soup): If Liquidity Sweep Detector shows BULLISH_SWEEP or BEARISH_SWEEP, enter reversal with SL behind the sweep wick.
@@ -778,7 +784,7 @@ Select the highest-probability setup from these 3 institutional M1 strategies:
 
 STRICT RULES:
 - Return ONLY valid JSON: {{"action": "BUY"|"SELL"|"HOLD", "confidence": float(0.0-1.0), "stop_loss": float, "take_profit": float, "reason": "Name the strategy used + 1 concise sentence"}}.
-- Anti-Chop Filter: If EMA Trend is CHOPPY/FLAT and Liquidity Sweep is NONE, or spread ({abs(live_ask - live_bid):.{disp_digits}f}) > {max_scalp_spread:.{disp_digits}f}, return "HOLD".
+{chop_rule}
 - Dynamic ATR Calibration: Use ~{dyn_sl:.{disp_digits}f} Stop Loss and ~{dyn_tp:.{disp_digits}f} Take Profit (>= 1.5:1 R:R).
 - For BUY: stop_loss MUST be strictly below {live_ask:.{disp_digits}f} and take_profit strictly above {live_ask:.{disp_digits}f}.
 - For SELL: stop_loss MUST be strictly above {live_bid:.{disp_digits}f} and take_profit strictly below {live_bid:.{disp_digits}f}."""
@@ -790,7 +796,11 @@ RULES:
 3. For BUY: stop_loss MUST be strictly below {live_ask:.{disp_digits}f} and take_profit strictly above {live_ask:.{disp_digits}f} (at least 1.2x SL distance).
 4. For SELL: stop_loss MUST be strictly above {live_bid:.{disp_digits}f} and take_profit strictly below {live_bid:.{disp_digits}f} (at least 1.2x SL distance)."""
 
-    memory_prompt = get_trade_journal().build_ai_memory_prompt(instrument=active_inst, limit=8)
+    memory_prompt = get_trade_journal().build_ai_memory_prompt(
+        instrument=active_inst,
+        limit=8,
+        include_caution=(bridge.risk_config.min_confidence > 0.50),
+    )
     memory_block = f"\n{memory_prompt}\n" if memory_prompt else ""
 
     prompt = f"""You are an institutional {active_inst} quantitative trader connected to an MT5 Demo account.

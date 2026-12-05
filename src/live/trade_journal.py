@@ -267,7 +267,7 @@ class MT5TradeJournal:
             "recent_trades": recent,
         }
 
-    def build_ai_memory_prompt(self, instrument: Optional[str] = None, limit: int = 8) -> str:
+    def build_ai_memory_prompt(self, instrument: Optional[str] = None, limit: int = 8, include_caution: bool = True) -> str:
         """Build a concise recent win/loss memory block isolated to the requested pair."""
         inst = normalize_instrument(instrument) if instrument else "XAUUSD"
         with self._lock:
@@ -313,7 +313,7 @@ class MT5TradeJournal:
                 streak_losses += 1
             else:
                 break
-        if streak_losses >= 2:
+        if include_caution and streak_losses >= 2:
             lines.append(
                 f"WARNING: Last {streak_losses} {inst} trades were LOSSES. Be extra selective on {inst} — avoid marginal/counter-trend setups."
             )
