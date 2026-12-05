@@ -774,9 +774,7 @@ async def gemini_analyze_and_trade(req: GeminiTradeRequest) -> Dict[str, Any]:
         dyn_tp = round(dyn_sl * 1.6, disp_digits)
         active_training = bool(bridge.risk_config.training_mode)
         chop_rule = (
-            "- Active Data-Collection Mode (Train AI): Take valid M1 momentum, EMA pullback, RSI bounce, or liquidity sweep setups in the direction of short-term M1 flow; only return \"HOLD\" if spread ({abs(live_ask - live_bid):.{disp_digits}f}) > {max_scalp_spread:.{disp_digits}f} or price action is completely flat/dead.".format(
-                live_ask=live_ask, live_bid=live_bid, disp_digits=disp_digits, max_scalp_spread=max_scalp_spread
-            )
+            f"- Active Data-Collection Mode (Train AI): Take valid M1 momentum, EMA pullback, RSI bounce, or liquidity sweep setups in the direction of short-term M1 flow; only return \"HOLD\" if spread ({abs(live_ask - live_bid):.{disp_digits}f}) > {max_scalp_spread:.{disp_digits}f} or price action is completely flat/dead."
             if active_training
             else f"- Anti-Chop Filter: If EMA Trend is CHOPPY/FLAT and Liquidity Sweep is NONE, or spread ({abs(live_ask - live_bid):.{disp_digits}f}) > {max_scalp_spread:.{disp_digits}f}, return \"HOLD\"."
         )
