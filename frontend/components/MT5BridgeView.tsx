@@ -118,7 +118,7 @@ export default function MT5BridgeView({
           setAiIntervalSec(s.auto_trader.interval_seconds);
         }
       }
-      fetchMT5Journal(false, 12).then(setJournal).catch(() => {});
+      fetchMT5Journal(false, 12, s.active_instrument || 'XAUUSD').then(setJournal).catch(() => {});
     } catch (err) {
       console.error('MT5 status error:', err);
     } finally {
@@ -699,6 +699,7 @@ export default function MT5BridgeView({
                   onClick={async () => {
                     const s = await setMT5Instrument(pair.id);
                     setStatus((prev) => (prev ? { ...prev, ...s } : s));
+                    fetchMT5Journal(false, 12, pair.id).then(setJournal).catch(() => {});
                     setActionBanner({ type: 'ok', text: `Active trading pair switched to ${pair.label}.` });
                   }}
                   className={`py-2 px-3 rounded-lg text-xs font-mono font-bold transition ${
@@ -868,17 +869,17 @@ export default function MT5BridgeView({
               <div className="flex items-center space-x-2">
                 <Bot className="w-4 h-4 text-purple-400" />
                 <span className="font-mono font-bold text-gray-200 uppercase">
-                  AI Trade Memory &amp; Journal
+                  AI Trade Memory &amp; Journal ({status?.active_instrument || 'XAUUSD'})
                 </span>
                 <span className="text-[10px] px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-mono">
-                  Saved to Disk • Fed to Gemini
+                  Per-Pair Storage • Fed to Gemini
                 </span>
               </div>
               <button
                 onClick={async () => {
                   setSyncingJournal(true);
                   try {
-                    const j = await fetchMT5Journal(true, 12);
+                    const j = await fetchMT5Journal(true, 12, status?.active_instrument || 'XAUUSD');
                     setJournal(j);
                   } finally {
                     setSyncingJournal(false);
@@ -936,7 +937,7 @@ export default function MT5BridgeView({
                           {t.direction}
                         </span>
                         <span className="text-gray-400 truncate">
-                          #{t.ticket} ({t.account_label}) @ ${t.entry_price.toFixed(2)}
+                          #{t.ticket} ({t.account_label}) @ {t.entry_price.toFixed((t.symbol || '').includes('EURUSD') ? 5 : 2)}
                         </span>
                         <span className="text-gray-500 truncate hidden md:inline">— {t.reason}</span>
                       </div>

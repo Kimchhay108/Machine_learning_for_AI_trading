@@ -190,17 +190,18 @@ def set_mt5_instrument(req: MT5InstrumentRequest) -> Dict[str, Any]:
 
 
 @router.get("/journal")
-def get_mt5_journal(limit: int = 30, sync: bool = True) -> Dict[str, Any]:
-    """Return persistent MT5 trade journal stats, win/loss summary, and recent trades."""
+def get_mt5_journal(limit: int = 30, sync: bool = True, instrument: Optional[str] = None) -> Dict[str, Any]:
+    """Return persistent MT5 trade journal stats, win/loss summary, and recent trades for a specific pair."""
     journal = get_trade_journal()
+    bridge = get_mt5_bridge()
+    inst = (instrument or getattr(bridge, "_active_instrument", "XAUUSD")).upper().strip()
     if sync:
-        bridge = get_mt5_bridge()
         try:
             deals = bridge.get_all_accounts_closed_deals(hours=48)
             journal.sync_from_closed_deals(deals)
         except Exception as exc:
             logger.warning(f"Journal deal sync skipped: {exc}")
-    return journal.get_summary(limit=limit)
+    return journal.get_summary(instrument=inst, limit=limit)
 
 
 async def _autonomous_trade_loop() -> None:
@@ -635,6 +636,7 @@ RULES:
                     close_reason=f"AI Close: {rsn}" if rsn else "AI Close",
                     account_id=pos_info.get("account_id"),
                     login=pos_info.get("login"),
+                    symbol=pos_info.get("symbol"),
                 )
             else:
                 close_err = c_res.get("error")
@@ -788,7 +790,7 @@ RULES:
 3. For BUY: stop_loss MUST be strictly below {live_ask:.{disp_digits}f} and take_profit strictly above {live_ask:.{disp_digits}f} (at least 1.2x SL distance).
 4. For SELL: stop_loss MUST be strictly above {live_bid:.{disp_digits}f} and take_profit strictly below {live_bid:.{disp_digits}f} (at least 1.2x SL distance)."""
 
-    memory_prompt = get_trade_journal().build_ai_memory_prompt(limit=8)
+    memory_prompt = get_trade_journal().build_ai_memory_prompt(instrument=active_inst, limit=8)
     memory_block = f"\n{memory_prompt}\n" if memory_prompt else ""
 
     prompt = f"""You are an institutional {active_inst} quantitative trader connected to an MT5 Demo account.
@@ -972,6 +974,7 @@ RECENT CANDLES (oldest to newest):
                         account_label=str(ar.get("account_label") or "MT5"),
                         login=ar.get("login"),
                         market_context=m_ctx,
+                        instrument=active_inst,
                     )
             first_ok = next((r for r in acct_results if r.get("success")), None)
             if first_ok:

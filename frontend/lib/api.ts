@@ -811,6 +811,7 @@ export interface MT5JournalEntry {
 }
 
 export interface MT5JournalSummary {
+  instrument?: string;
   total_trades: number;
   closed_trades: number;
   open_trades: number;
@@ -824,8 +825,9 @@ export interface MT5JournalSummary {
   recent_trades: MT5JournalEntry[];
 }
 
-export async function fetchMT5Journal(sync = false, limit = 15): Promise<MT5JournalSummary> {
-  const res = await fetch(`${API_BASE}/api/mt5/journal?sync=${sync}&limit=${limit}`);
+export async function fetchMT5Journal(sync = false, limit = 15, instrument?: string): Promise<MT5JournalSummary> {
+  const instQ = instrument ? `&instrument=${encodeURIComponent(instrument)}` : '';
+  const res = await fetch(`${API_BASE}/api/mt5/journal?sync=${sync}&limit=${limit}${instQ}`);
   if (!res.ok) throw new Error('MT5 journal fetch failed');
   return res.json();
 }
