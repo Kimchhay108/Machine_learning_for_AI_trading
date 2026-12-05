@@ -75,15 +75,38 @@ def run_worker(payload: Dict[str, Any]) -> Dict[str, Any]:
                     "error": "Algo Trading is disabled in this MT5 terminal (press Ctrl+E).",
                 }
 
+            instrument = str(payload.get("instrument", "XAUUSD")).upper().strip()
+            inst_map = {
+                "XAUUSD": {
+                    "cands": ["XAUUSD", "XAUUSDm", "XAUUSD.a", "XAUUSD.raw", "XAUUSD.pro", "XAUUSD.ecn", "XAUUSDc", "GOLD", "GOLDm"],
+                    "kw": ("XAUUSD", "GOLD"),
+                    "max_spread": {"scalp": 0.60, "standard": 1.00},
+                    "min_sl": 0.20,
+                },
+                "EURUSD": {
+                    "cands": ["EURUSD", "EURUSDm", "EURUSD.a", "EURUSD.raw", "EURUSD.pro", "EURUSD.ecn", "EURUSDc"],
+                    "kw": ("EURUSD",),
+                    "max_spread": {"scalp": 0.00040, "standard": 0.00060},
+                    "min_sl": 0.00020,
+                },
+                "BTCUSD": {
+                    "cands": ["BTCUSD", "BTCUSDm", "BTCUSD.a", "BTCUSD.raw", "BTCUSD.pro", "BTCUSD.ecn", "BTCUSDc"],
+                    "kw": ("BTCUSD",),
+                    "max_spread": {"scalp": 80.0, "standard": 150.0},
+                    "min_sl": 10.0,
+                },
+            }
+            icfg = inst_map.get(instrument, inst_map["XAUUSD"])
+
             symbol = None
-            for cand in ["XAUUSD", "XAUUSDm", "XAUUSD.a", "XAUUSD.raw", "XAUUSD.pro", "XAUUSD.ecn", "XAUUSDc", "GOLD", "GOLDm"]:
+            for cand in icfg["cands"]:
                 if mt5.symbol_info(cand) is not None:
                     mt5.symbol_select(cand, True)
                     symbol = cand
                     break
             if not symbol:
                 for s in (mt5.symbols_get() or []):
-                    if "XAUUSD" in s.name.upper() or s.name.upper() == "GOLD":
+                    if any(k in s.name.upper() for k in icfg["kw"]):
                         mt5.symbol_select(s.name, True)
                         symbol = s.name
                         break
@@ -93,7 +116,7 @@ def run_worker(payload: Dict[str, Any]) -> Dict[str, Any]:
                     "account_label": payload.get("account_label", "MT5"),
                     "login": acct.login,
                     "success": False,
-                    "error": "Gold (XAUUSD) symbol not found.",
+                    "error": f"{instrument} symbol not found.",
                 }
 
             sym = mt5.symbol_info(symbol)
@@ -109,14 +132,14 @@ def run_worker(payload: Dict[str, Any]) -> Dict[str, Any]:
 
             mode = str(risk_cfg.get("trading_mode", "scalp"))
             spread_usd = round(max(0.0, tick.ask - tick.bid), sym.digits)
-            max_allowed_usd = 0.60 if mode == "scalp" else 1.00
+            max_allowed_usd = float(icfg["max_spread"]["scalp" if mode == "scalp" else "standard"])
             if spread_usd > max_allowed_usd:
                 return {
                     "account_id": payload.get("account_id"),
                     "account_label": payload.get("account_label", "MT5"),
                     "login": acct.login,
                     "success": False,
-                    "error": f"Spread (${spread_usd:.2f}) exceeds max (${max_allowed_usd:.2f}).",
+                    "error": f"{symbol} spread ({spread_usd:.{sym.digits}f}) exceeds max ({max_allowed_usd:.{sym.digits}f}).",
                 }
 
             max_pos = int(risk_cfg.get("max_open_positions", 2))
@@ -137,7 +160,7 @@ def run_worker(payload: Dict[str, Any]) -> Dict[str, Any]:
             price = tick.ask if direction == "BUY" else tick.bid
             sl_dist = abs(price - sl)
 
-            if sl <= 0 or sl_dist <= 0.2:
+            if sl <= 0 or sl_dist <= float(icfg["min_sl"]):
                 return {
                     "account_id": payload.get("account_id"),
                     "account_label": payload.get("account_label", "MT5"),

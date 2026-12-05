@@ -8,6 +8,7 @@ import {
   PredictionResponse,
   fetchMT5Status,
   fetchMT5Journal,
+  setMT5Instrument,
   connectMT5,
   disconnectMT5,
   updateMT5RiskConfig,
@@ -518,12 +519,28 @@ export default function MT5BridgeView({
                 </div>
 
                 <div className="bg-dark-850 border border-dark-750 rounded-lg p-3">
-                  <span className="text-[10px] text-gray-400 block uppercase">Broker Gold Quote</span>
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="text-[10px] text-gray-400 uppercase">Broker Quote</span>
+                    <select
+                      value={status?.active_instrument || 'XAUUSD'}
+                      onChange={async (e) => {
+                        const inst = e.target.value;
+                        const s = await setMT5Instrument(inst);
+                        setStatus((prev) => (prev ? { ...prev, ...s } : s));
+                        setActionBanner({ type: 'ok', text: `Switched MT5 trading symbol to ${inst}.` });
+                      }}
+                      className="bg-dark-900 border border-dark-700 rounded px-1.5 py-0.5 text-[10px] font-mono text-gold-300"
+                    >
+                      <option value="XAUUSD">XAUUSD (Gold)</option>
+                      <option value="EURUSD">EURUSD</option>
+                      <option value="BTCUSD">BTCUSD</option>
+                    </select>
+                  </div>
                   <span className="text-sm font-mono font-bold text-gold-400">
-                    {tick ? `${tick.symbol} $${tick.bid.toFixed(2)}` : 'Symbol Not Found'}
+                    {tick ? `${tick.symbol} ${tick.bid.toFixed(tick.digits === 5 ? 5 : 2)}` : 'Symbol Not Found'}
                   </span>
                   <span className="text-[10px] text-gray-400 block font-mono">
-                    {tick ? `Ask: $${tick.ask.toFixed(2)} • Spread: ${tick.spread_points} pts` : 'Check Market Watch'}
+                    {tick ? `Ask: ${tick.ask.toFixed(tick.digits === 5 ? 5 : 2)} • Spread: ${tick.spread_points} pts` : 'Check Market Watch'}
                   </span>
                 </div>
 

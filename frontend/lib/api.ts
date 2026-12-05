@@ -697,6 +697,8 @@ export async function triggerPaperTick(): Promise<any> {
 export interface MT5StatusResponse {
   package_installed: boolean;
   connected: boolean;
+  active_instrument?: string;
+  supported_instruments?: string[];
   algo_trading_enabled?: boolean;
   error?: string | null;
   account?: {
@@ -777,6 +779,16 @@ export interface MT5StatusResponse {
 export async function fetchMT5Status(): Promise<MT5StatusResponse> {
   const res = await fetch(`${API_BASE}/api/mt5/status`);
   if (!res.ok) throw new Error('MT5 status fetch failed');
+  return res.json();
+}
+
+export async function setMT5Instrument(instrument: string): Promise<MT5StatusResponse> {
+  const res = await fetch(`${API_BASE}/api/mt5/instrument`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ instrument }),
+  });
+  if (!res.ok) throw new Error('Failed to switch MT5 instrument');
   return res.json();
 }
 

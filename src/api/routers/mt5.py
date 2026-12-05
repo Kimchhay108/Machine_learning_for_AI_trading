@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 
 from src.api.routers.chat import _resolve_gemini_api_key
 from src.core.logger import get_logger
-from src.live.mt5_bridge import get_mt5_bridge
+from src.live.mt5_bridge import SYMBOL_CONFIGS, get_mt5_bridge
 from src.live.trade_journal import get_trade_journal
 
 logger = get_logger("api.mt5")
@@ -179,6 +179,16 @@ def delete_mt5_account(account_id: str) -> Dict[str, Any]:
     return get_mt5_bridge().remove_account(account_id)
 
 
+class MT5InstrumentRequest(BaseModel):
+    instrument: str = "XAUUSD"
+
+
+@router.post("/instrument")
+def set_mt5_instrument(req: MT5InstrumentRequest) -> Dict[str, Any]:
+    """Switch active MT5 trading symbol (XAUUSD, EURUSD, BTCUSD)."""
+    return get_mt5_bridge().set_instrument(req.instrument)
+
+
 @router.get("/journal")
 def get_mt5_journal(limit: int = 30, sync: bool = True) -> Dict[str, Any]:
     """Return persistent MT5 trade journal stats, win/loss summary, and recent trades."""
@@ -230,27 +240,28 @@ async def _autonomous_trade_loop() -> None:
                         logger.warning(f"Failed to sync closed deals: {sync_exc}")
                 _auto_trader.prev_open_count = len(all_open)
 
-                # 1. Fast 5s Local Auto-Breakeven Protection (+0.8R -> move SL to Entry ± $0.25, 0 API calls)
+                # 1. Fast 5s Local Auto-Breakeven Protection (+0.8R -> move SL to Entry ± 15% of R, 0 API calls)
                 for p in all_open:
                     sl = float(p.get("sl") or 0.0)
                     entry = float(p.get("price_open") or 0.0)
                     curr = float(p.get("price_current") or 0.0)
                     if sl <= 0 or entry <= 0:
                         continue
+                    digits = 5 if entry < 20 else 2
                     if p["type"] == "BUY" and sl < entry:
                         risk = entry - sl
-                        if risk > 0.3 and (curr - entry) >= 0.8 * risk:
-                            be_sl = round(entry + 0.25, 2)
+                        if risk > 0 and (curr - entry) >= 0.8 * risk:
+                            be_sl = round(entry + (risk * 0.15), digits)
                             m_res = bridge.modify_position_sl(p["ticket"], be_sl, account_id=p.get("account_id"))
                             if m_res.get("success"):
-                                _auto_trader.add_log("trade", f"[AUTO-BREAKEVEN] Moved BUY #{p['ticket']} SL to ${be_sl:.2f} (+0.8R locked)")
+                                _auto_trader.add_log("trade", f"[AUTO-BREAKEVEN] Moved BUY #{p['ticket']} SL to {be_sl:.{digits}f} (+0.8R locked)")
                     elif p["type"] == "SELL" and sl > entry:
                         risk = sl - entry
-                        if risk > 0.3 and (entry - curr) >= 0.8 * risk:
-                            be_sl = round(entry - 0.25, 2)
+                        if risk > 0 and (entry - curr) >= 0.8 * risk:
+                            be_sl = round(entry - (risk * 0.15), digits)
                             m_res = bridge.modify_position_sl(p["ticket"], be_sl, account_id=p.get("account_id"))
                             if m_res.get("success"):
-                                _auto_trader.add_log("trade", f"[AUTO-BREAKEVEN] Moved SELL #{p['ticket']} SL to ${be_sl:.2f} (+0.8R locked)")
+                                _auto_trader.add_log("trade", f"[AUTO-BREAKEVEN] Moved SELL #{p['ticket']} SL to {be_sl:.{digits}f} (+0.8R locked)")
 
                 if run_ai_cycle:
                     last_ai_ts = now_ts
@@ -414,6 +425,7 @@ def _compute_m1_scalp_indicators(candles: List[Dict[str, Any]]) -> Dict[str, Any
     closes = [float(c.get("close", 0)) for c in candles]
     highs = [float(c.get("high", 0)) for c in candles]
     lows = [float(c.get("low", 0)) for c in candles]
+    digits = 5 if closes[-1] < 20 else 2
 
     def _ema(vals: List[float], period: int) -> float:
         if len(vals) < period:
@@ -422,12 +434,26 @@ def _compute_m1_scalp_indicators(candles: List[Dict[str, Any]]) -> Dict[str, Any
         e = sum(vals[:period]) / period
         for v in vals[period:]:
             e = (v * k) + (e * (1.0 - k))
-        return round(e, 2)
+        return round(e, digits)
+
+    # ATR(14) on M1
+    atr_period = min(14, len(candles) - 1)
+    trs = []
+    for i in range(-atr_period, 0):
+        tr = max(
+            highs[i] - lows[i],
+            abs(highs[i] - closes[i - 1]),
+            abs(lows[i] - closes[i - 1]),
+        )
+        trs.append(tr)
+    default_atr = 0.0005 if digits == 5 else (50.0 if closes[-1] > 10000 else 1.20)
+    atr14 = round(sum(trs) / len(trs), digits) if trs else default_atr
 
     ema9 = _ema(closes, 9)
     ema21 = _ema(closes, 21)
-    ema_diff = round(ema9 - ema21, 2)
-    ema_trend = "BULLISH" if ema_diff > 0.25 else ("BEARISH" if ema_diff < -0.25 else "CHOPPY/FLAT")
+    ema_diff = ema9 - ema21
+    trend_thresh = max(atr14 * 0.15, 10 ** -digits)
+    ema_trend = "BULLISH" if ema_diff > trend_thresh else ("BEARISH" if ema_diff < -trend_thresh else "CHOPPY/FLAT")
 
     # Fast RSI(7) for 1m scalping
     rsi_period = min(7, len(closes) - 1)
@@ -440,28 +466,16 @@ def _compute_m1_scalp_indicators(candles: List[Dict[str, Any]]) -> Dict[str, Any
     avg_l = sum(losses) / rsi_period
     rsi7 = round(100.0 - (100.0 / (1.0 + (avg_g / avg_l))), 1) if avg_l > 0 else 100.0
 
-    # ATR(14) on M1
-    atr_period = min(14, len(candles) - 1)
-    trs = []
-    for i in range(-atr_period, 0):
-        tr = max(
-            highs[i] - lows[i],
-            abs(highs[i] - closes[i - 1]),
-            abs(lows[i] - closes[i - 1]),
-        )
-        trs.append(tr)
-    atr14 = round(sum(trs) / len(trs), 2) if trs else 1.20
-
     # 15-bar Swing High / Low & Liquidity Sweep detection
     lookback = min(15, len(candles) - 2)
     sweep_signal = "NONE"
-    swing_high_15 = max(highs[:-1]) if len(highs) > 1 else highs[-1]
-    swing_low_15 = min(lows[:-1]) if len(lows) > 1 else lows[-1]
+    swing_high_15 = round(max(highs[:-1]) if len(highs) > 1 else highs[-1], digits)
+    swing_low_15 = round(min(lows[:-1]) if len(lows) > 1 else lows[-1], digits)
     if lookback >= 5:
         prior_high = max(highs[-lookback - 2 : -2])
         prior_low = min(lows[-lookback - 2 : -2])
-        swing_high_15 = round(prior_high, 2)
-        swing_low_15 = round(prior_low, 2)
+        swing_high_15 = round(prior_high, digits)
+        swing_low_15 = round(prior_low, digits)
         if highs[-1] > prior_high and closes[-1] < prior_high:
             sweep_signal = "BEARISH_SWEEP (Stop-hunt above 15m high rejected)"
         elif lows[-1] < prior_low and closes[-1] > prior_low:
@@ -718,32 +732,43 @@ async def gemini_analyze_and_trade(req: GeminiTradeRequest) -> Dict[str, Any]:
             if m15_stats:
                 m15_trend_str = f"{m15_stats['ema_trend']} (M15 EMA9=${m15_stats['ema9']:.2f} vs EMA21=${m15_stats['ema21']:.2f}, RSI7={m15_stats['rsi7']})"
 
+    active_inst = str(mt5_state.get("active_instrument") or "XAUUSD").upper()
+    digits = int(tick.get("digits") or (5 if live_bid < 20 else 2))
+    # Broker symbols like XAUUSDm have 3 digits, EURUSDm has 5 digits, BTCUSDm has 2 digits
+    disp_digits = 5 if active_inst == "EURUSD" else 2
+    max_scalp_spread = float(SYMBOL_CONFIGS.get(active_inst, SYMBOL_CONFIGS["XAUUSD"])["max_spread"]["scalp"])
+
     candles_str = ""
     if candles_to_use:
         rows = []
         for c in candles_to_use[-10:]:
             rows.append(
-                f"O={c.get('open', 0):.2f} H={c.get('high', 0):.2f} L={c.get('low', 0):.2f} C={c.get('close', 0):.2f}"
+                f"O={c.get('open', 0):.{disp_digits}f} H={c.get('high', 0):.{disp_digits}f} L={c.get('low', 0):.{disp_digits}f} C={c.get('close', 0):.{disp_digits}f}"
             )
         candles_str = "\n".join(rows)
 
     m1_stats_str = ""
     if m1_stats:
         m1_stats_str = (
-            f"\nCOMPUTED M1 SCALP INDICATORS:\n"
+            f"\nCOMPUTED M1 SCALP INDICATORS ({active_inst}):\n"
             f"- Higher-Timeframe M15 Trend Filter: {m15_trend_str}\n"
-            f"- M1 EMA 9 / EMA 21: ${m1_stats['ema9']:.2f} / ${m1_stats['ema21']:.2f} (Trend: {m1_stats['ema_trend']})\n"
+            f"- M1 EMA 9 / EMA 21: {m1_stats['ema9']:.{disp_digits}f} / {m1_stats['ema21']:.{disp_digits}f} (Trend: {m1_stats['ema_trend']})\n"
             f"- Fast RSI(7): {m1_stats['rsi7']} (Avoid buying >78 or selling <22)\n"
-            f"- M1 Volatility ATR(14): ${m1_stats['atr14']:.2f}\n"
-            f"- 15-Bar Swing High / Low: ${m1_stats['swing_high_15']:.2f} / ${m1_stats['swing_low_15']:.2f}\n"
+            f"- M1 Volatility ATR(14): {m1_stats['atr14']:.{disp_digits}f}\n"
+            f"- 15-Bar Swing High / Low: {m1_stats['swing_high_15']:.{disp_digits}f} / {m1_stats['swing_low_15']:.{disp_digits}f}\n"
             f"- Liquidity Sweep Detector: {m1_stats['sweep_signal']}\n"
         )
 
     if is_scalp:
-        atr_val = m1_stats.get("atr14", 1.2)
-        dyn_sl = round(min(3.50, max(1.30, atr_val * 1.5)), 2)
-        dyn_tp = round(dyn_sl * 1.6, 2)
-        strategy_rules = f"""MODE: ⚡ INSTITUTIONAL 1-MINUTE (M1) GOLD SCALPING PLAYBOOK
+        atr_val = float(m1_stats.get("atr14") or (0.0005 if active_inst == "EURUSD" else (50.0 if active_inst == "BTCUSD" else 1.2)))
+        if active_inst == "XAUUSD":
+            dyn_sl = round(min(3.50, max(1.30, atr_val * 1.5)), 2)
+        elif active_inst == "EURUSD":
+            dyn_sl = round(min(0.0030, max(0.0006, atr_val * 1.5)), 5)
+        else:
+            dyn_sl = round(min(400.0, max(40.0, atr_val * 1.5)), 2)
+        dyn_tp = round(dyn_sl * 1.6, disp_digits)
+        strategy_rules = f"""MODE: ⚡ INSTITUTIONAL 1-MINUTE (M1) {active_inst} SCALPING PLAYBOOK
 Select the highest-probability setup from these 3 institutional M1 strategies:
 1. LIQUIDITY SWEEP REVERSAL (ICT Turtle Soup): If Liquidity Sweep Detector shows BULLISH_SWEEP or BEARISH_SWEEP, enter reversal with SL behind the sweep wick.
 2. M15-ALIGNED EMA 9/21 PULLBACK: Prefer trades aligned with Higher-Timeframe M15 Trend ({m15_trend_str}). Only take counter-M15-trend trades on strong >=80% Liquidity Sweep Reversals.
@@ -751,28 +776,28 @@ Select the highest-probability setup from these 3 institutional M1 strategies:
 
 STRICT RULES:
 - Return ONLY valid JSON: {{"action": "BUY"|"SELL"|"HOLD", "confidence": float(0.0-1.0), "stop_loss": float, "take_profit": float, "reason": "Name the strategy used + 1 concise sentence"}}.
-- Anti-Chop Filter: If EMA Trend is CHOPPY/FLAT and Liquidity Sweep is NONE, or spread (${abs(live_ask - live_bid):.2f}) > $0.60, return "HOLD".
-- Dynamic ATR Calibration: Use ~${dyn_sl:.2f} Stop Loss and ~${dyn_tp:.2f} Take Profit (>= 1.5:1 R:R).
-- For BUY: stop_loss MUST be strictly below {live_ask:.2f} and take_profit strictly above {live_ask:.2f}.
-- For SELL: stop_loss MUST be strictly above {live_bid:.2f} and take_profit strictly below {live_bid:.2f}."""
+- Anti-Chop Filter: If EMA Trend is CHOPPY/FLAT and Liquidity Sweep is NONE, or spread ({abs(live_ask - live_bid):.{disp_digits}f}) > {max_scalp_spread:.{disp_digits}f}, return "HOLD".
+- Dynamic ATR Calibration: Use ~{dyn_sl:.{disp_digits}f} Stop Loss and ~{dyn_tp:.{disp_digits}f} Take Profit (>= 1.5:1 R:R).
+- For BUY: stop_loss MUST be strictly below {live_ask:.{disp_digits}f} and take_profit strictly above {live_ask:.{disp_digits}f}.
+- For SELL: stop_loss MUST be strictly above {live_bid:.{disp_digits}f} and take_profit strictly below {live_bid:.{disp_digits}f}."""
     else:
-        strategy_rules = f"""MODE: 🎯 STANDARD INTRADAY (M5/M15 Structure)
+        strategy_rules = f"""MODE: 🎯 STANDARD INTRADAY ({active_inst} M5/M15 Structure)
 RULES:
 1. Return ONLY valid JSON with keys: "action" ("BUY", "SELL", or "HOLD"), "confidence" (float 0.0-1.0), "stop_loss" (float price), "take_profit" (float price), "reason" (concise 1-2 sentence explanation).
 2. If setup is unclear or spread/risk is unfavorable, choose "HOLD".
-3. For BUY: stop_loss MUST be strictly below {live_ask:.2f} (e.g. $4-$10 below) and take_profit strictly above {live_ask:.2f} (at least 1.2x SL distance).
-4. For SELL: stop_loss MUST be strictly above {live_bid:.2f} (e.g. $4-$10 above) and take_profit strictly below {live_bid:.2f} (at least 1.2x SL distance)."""
+3. For BUY: stop_loss MUST be strictly below {live_ask:.{disp_digits}f} and take_profit strictly above {live_ask:.{disp_digits}f} (at least 1.2x SL distance).
+4. For SELL: stop_loss MUST be strictly above {live_bid:.{disp_digits}f} and take_profit strictly below {live_bid:.{disp_digits}f} (at least 1.2x SL distance)."""
 
     memory_prompt = get_trade_journal().build_ai_memory_prompt(limit=8)
     memory_block = f"\n{memory_prompt}\n" if memory_prompt else ""
 
-    prompt = f"""You are an institutional Gold (XAUUSD) quantitative trader connected to an MT5 Demo account.
+    prompt = f"""You are an institutional {active_inst} quantitative trader connected to an MT5 Demo account.
 Analyze the live market data below and return a STRICT JSON trade decision.
 
 LIVE MARKET STATE:
 - MT5 Connected: {mt5_state.get('connected')}
-- Broker Symbol: {tick.get('symbol', 'XAUUSD')}
-- Live Bid / Ask: ${live_bid:.2f} / ${live_ask:.2f} (Spread: ${abs(live_ask - live_bid):.2f})
+- Broker Symbol: {tick.get('symbol', active_inst)}
+- Live Bid / Ask: {live_bid:.{disp_digits}f} / {live_ask:.{disp_digits}f} (Spread: {abs(live_ask - live_bid):.{disp_digits}f})
 - Account Balance: ${acct.get('balance', 10000.0):.2f} (Mode: {acct.get('trade_mode', 'DEMO')})
 - Open Positions Count: {len(mt5_state.get('open_positions') or [])}
 - Timeframe: {req.timeframe}
@@ -963,9 +988,9 @@ RECENT CANDLES (oldest to newest):
         "proposal": {
             "action": action,
             "confidence": round(confidence, 2),
-            "reference_price": mid_price,
-            "stop_loss": round(sl, 2),
-            "take_profit": round(tp, 2),
+            "reference_price": round((live_bid + live_ask) / 2.0, disp_digits),
+            "stop_loss": round(sl, disp_digits),
+            "take_profit": round(tp, disp_digits),
             "suggested_lots": suggested_lots,
             "sizing": sizing,
             "reason": reason,

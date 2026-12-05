@@ -25,17 +25,27 @@ except ImportError:
     MT5_PACKAGE_AVAILABLE = False
 
 
-GOLD_SYMBOL_CANDIDATES = [
-    "XAUUSD",
-    "XAUUSDm",
-    "XAUUSD.a",
-    "XAUUSD.raw",
-    "XAUUSD.pro",
-    "XAUUSD.ecn",
-    "XAUUSDc",
-    "GOLD",
-    "GOLDm",
-]
+SYMBOL_CONFIGS: Dict[str, Dict[str, Any]] = {
+    "XAUUSD": {
+        "candidates": ["XAUUSD", "XAUUSDm", "XAUUSD.a", "XAUUSD.raw", "XAUUSD.pro", "XAUUSD.ecn", "XAUUSDc", "GOLD", "GOLDm"],
+        "keywords": ("XAUUSD", "GOLD"),
+        "max_spread": {"scalp": 0.60, "standard": 1.00},
+        "min_sl_dist": 0.20,
+    },
+    "EURUSD": {
+        "candidates": ["EURUSD", "EURUSDm", "EURUSD.a", "EURUSD.raw", "EURUSD.pro", "EURUSD.ecn", "EURUSDc"],
+        "keywords": ("EURUSD",),
+        "max_spread": {"scalp": 0.00040, "standard": 0.00060},
+        "min_sl_dist": 0.00020,
+    },
+    "BTCUSD": {
+        "candidates": ["BTCUSD", "BTCUSDm", "BTCUSD.a", "BTCUSD.raw", "BTCUSD.pro", "BTCUSD.ecn", "BTCUSDc"],
+        "keywords": ("BTCUSD",),
+        "max_spread": {"scalp": 80.0, "standard": 150.0},
+        "min_sl_dist": 10.0,
+    },
+}
+GOLD_SYMBOL_CANDIDATES = SYMBOL_CONFIGS["XAUUSD"]["candidates"]
 
 
 @dataclass
@@ -72,6 +82,7 @@ class MT5Bridge:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._connected: bool = False
+        self._active_instrument: str = "XAUUSD"
         self._symbol: Optional[str] = None
         self._last_error: Optional[str] = None
         self.risk_config = RiskGuardConfig()
@@ -270,22 +281,39 @@ class MT5Bridge:
             self._symbol = None
             return {"connected": False, "message": "Disconnected from MT5."}
 
+    def set_instrument(self, instrument: str) -> Dict[str, Any]:
+        """Switch active trading instrument (XAUUSD, EURUSD, BTCUSD)."""
+        inst = instrument.upper().strip()
+        if inst not in SYMBOL_CONFIGS:
+            return {"success": False, "error": f"Unsupported instrument '{instrument}'. Supported: {list(SYMBOL_CONFIGS.keys())}"}
+        with self._lock:
+            self._active_instrument = inst
+            if self._connected:
+                self._symbol = self._detect_symbol(inst)
+            return self._build_status_unlocked()
+
     def _detect_gold_symbol(self) -> Optional[str]:
-        """Find the broker's Gold (XAUUSD) symbol and ensure it is visible in Market Watch."""
+        return self._detect_symbol(self._active_instrument)
+
+    def _detect_symbol(self, instrument: Optional[str] = None) -> Optional[str]:
+        """Find the broker's symbol for the requested instrument and ensure it is visible in Market Watch."""
         if not MT5_PACKAGE_AVAILABLE:
             return None
 
-        for cand in GOLD_SYMBOL_CANDIDATES:
+        inst = (instrument or self._active_instrument or "XAUUSD").upper()
+        cfg = SYMBOL_CONFIGS.get(inst, SYMBOL_CONFIGS["XAUUSD"])
+
+        for cand in cfg["candidates"]:
             info = mt5.symbol_info(cand)
             if info is not None:
                 mt5.symbol_select(cand, True)
                 return cand
 
-        # Fallback: scan all symbols containing XAUUSD or GOLD
         all_syms = mt5.symbols_get() or []
+        keywords = cfg["keywords"]
         for s in all_syms:
             name_up = s.name.upper()
-            if "XAUUSD" in name_up or name_up == "GOLD":
+            if any(k in name_up for k in keywords):
                 mt5.symbol_select(s.name, True)
                 return s.name
         return None
@@ -307,6 +335,8 @@ class MT5Bridge:
             return {
                 "package_installed": True,
                 "connected": False,
+                "active_instrument": self._active_instrument,
+                "supported_instruments": list(SYMBOL_CONFIGS.keys()),
                 "error": self._last_error,
                 "risk_config": {
                     "demo_only": self.risk_config.demo_only,
@@ -378,6 +408,8 @@ class MT5Bridge:
         return {
             "package_installed": True,
             "connected": True,
+            "active_instrument": self._active_instrument,
+            "supported_instruments": list(SYMBOL_CONFIGS.keys()),
             "algo_trading_enabled": bool(term.trade_allowed),
             "account": {
                 "login": acct.login,
@@ -540,12 +572,14 @@ class MT5Bridge:
             if not sym or not tick:
                 return {"success": False, "error": f"No live tick for {symbol}."}
 
+            inst_cfg = SYMBOL_CONFIGS.get(self._active_instrument, SYMBOL_CONFIGS["XAUUSD"])
             spread_usd = round(max(0.0, tick.ask - tick.bid), sym.digits)
-            max_allowed_usd = 0.60 if self.risk_config.trading_mode == "scalp" else 1.00
+            mode_key = "scalp" if self.risk_config.trading_mode == "scalp" else "standard"
+            max_allowed_usd = float(inst_cfg["max_spread"][mode_key])
             if spread_usd > max_allowed_usd:
                 return {
                     "success": False,
-                    "error": f"BLOCKED BY RISK GUARD: Spread (${spread_usd:.2f}) exceeds max (${max_allowed_usd:.2f}).",
+                    "error": f"BLOCKED BY RISK GUARD: {symbol} spread ({spread_usd:.{sym.digits}f}) exceeds max ({max_allowed_usd:.{sym.digits}f}).",
                 }
 
             open_pos = mt5.positions_get(symbol=symbol) or []
@@ -561,8 +595,9 @@ class MT5Bridge:
 
             price = tick.ask if dir_up == "BUY" else tick.bid
             sl_dist = abs(price - stop_loss)
-            if stop_loss <= 0 or sl_dist <= 0.2:
-                return {"success": False, "error": "BLOCKED BY RISK GUARD: Valid Stop Loss is mandatory."}
+            min_sl = float(inst_cfg["min_sl_dist"])
+            if stop_loss <= 0 or sl_dist <= min_sl:
+                return {"success": False, "error": f"BLOCKED BY RISK GUARD: Valid Stop Loss (dist > {min_sl}) is mandatory."}
 
             if dir_up == "BUY" and not (stop_loss < price < take_profit):
                 return {"success": False, "error": "Invalid BUY levels: must satisfy SL < Price < TP."}
@@ -849,6 +884,7 @@ class MT5Bridge:
                     "password": acc.password,
                     "server": acc.server,
                     "terminal_path": acc.terminal_path,
+                    "instrument": self._active_instrument,
                     "direction": direction,
                     "stop_loss": stop_loss,
                     "take_profit": take_profit,
