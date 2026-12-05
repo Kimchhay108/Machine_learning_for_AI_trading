@@ -685,6 +685,34 @@ export default function MT5BridgeView({
             </div>
           </div>
 
+          {/* Active Trading Pair Toggle (1 Pair at a Time) */}
+          <div className="grid grid-cols-3 gap-2 p-1 bg-dark-850 border border-dark-750 rounded-xl">
+            {([
+              { id: 'XAUUSD', label: 'XAUUSD (Gold)' },
+              { id: 'EURUSD', label: 'EURUSD (Euro)' },
+              { id: 'BTCUSD', label: 'BTCUSD (Bitcoin)' },
+            ] as const).map((pair) => {
+              const active = (status?.active_instrument || 'XAUUSD') === pair.id;
+              return (
+                <button
+                  key={pair.id}
+                  onClick={async () => {
+                    const s = await setMT5Instrument(pair.id);
+                    setStatus((prev) => (prev ? { ...prev, ...s } : s));
+                    setActionBanner({ type: 'ok', text: `Active trading pair switched to ${pair.label}.` });
+                  }}
+                  className={`py-2 px-3 rounded-lg text-xs font-mono font-bold transition ${
+                    active
+                      ? 'bg-blue-600/25 text-blue-200 border border-blue-500/50 shadow-sm'
+                      : 'text-gray-400 hover:text-gray-200'
+                  }`}
+                >
+                  {pair.label}
+                </button>
+              );
+            })}
+          </div>
+
           {/* Strategy Mode Selector (Standard vs Gemini AI Scalp) */}
           <div className="grid grid-cols-2 gap-2 p-1 bg-dark-850 border border-dark-750 rounded-xl">
             <button
