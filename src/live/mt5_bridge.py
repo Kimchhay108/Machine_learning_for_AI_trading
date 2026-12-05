@@ -1045,14 +1045,14 @@ class MT5Bridge:
         enabled = self.get_enabled_accounts()
 
         # Check primary terminal if connected
-        if st.get("connected") and self._mt5 is not None:
+        if st.get("connected") and MT5_PACKAGE_AVAILABLE:
             try:
                 from datetime import timedelta
                 with self._lock:
                     to_dt = datetime.now(timezone.utc) + timedelta(hours=1)
                     from_dt = datetime.now(timezone.utc) - timedelta(hours=max(1, hours))
-                    raw = self._mt5.history_deals_get(from_dt, to_dt) or []
-                    out_entries = {self._mt5.DEAL_ENTRY_OUT, self._mt5.DEAL_ENTRY_OUT_BY}
+                    raw = mt5.history_deals_get(from_dt, to_dt) or []
+                    out_entries = {mt5.DEAL_ENTRY_OUT, mt5.DEAL_ENTRY_OUT_BY}
                     for d in raw:
                         if getattr(d, "entry", -1) not in out_entries:
                             continue
