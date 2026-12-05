@@ -52,6 +52,7 @@ GOLD_SYMBOL_CANDIDATES = SYMBOL_CONFIGS["XAUUSD"]["candidates"]
 class RiskGuardConfig:
     demo_only: bool = True
     trading_mode: str = "standard"  # "standard" or "scalp"
+    training_mode: bool = False  # True = active data-collection mode
     max_risk_pct: float = 1.0
     max_lot_size: float = 0.10
     max_open_positions: int = 2
@@ -239,9 +240,16 @@ class MT5Bridge:
                     pass
                 self._connected = False
 
-            init_kwargs: Dict[str, Any] = {"timeout": 6000}
-            if terminal_path:
-                init_kwargs["path"] = terminal_path
+            resolved_path = terminal_path
+            if not resolved_path and self._accounts:
+                enabled_acc = next((a for a in self._accounts if a.enabled and a.terminal_path), None)
+                fallback_acc = enabled_acc or next((a for a in self._accounts if a.terminal_path), None)
+                if fallback_acc:
+                    resolved_path = fallback_acc.terminal_path
+
+            init_kwargs: Dict[str, Any] = {"timeout": 15000}
+            if resolved_path:
+                init_kwargs["path"] = resolved_path
             if login:
                 init_kwargs["login"] = int(login)
             if password:
@@ -250,6 +258,10 @@ class MT5Bridge:
                 init_kwargs["server"] = server
 
             ok = mt5.initialize(**init_kwargs)
+            if not ok and "path" in init_kwargs and not terminal_path:
+                # Fallback: retry without explicit path in case default MT5 window is open
+                retry_kwargs = {k: v for k, v in init_kwargs.items() if k != "path"}
+                ok = mt5.initialize(**retry_kwargs)
             if not ok:
                 err = mt5.last_error()
                 self._connected = False
@@ -341,6 +353,7 @@ class MT5Bridge:
                 "risk_config": {
                     "demo_only": self.risk_config.demo_only,
                     "trading_mode": self.risk_config.trading_mode,
+                    "training_mode": self.risk_config.training_mode,
                     "max_risk_pct": self.risk_config.max_risk_pct,
                     "max_lot_size": self.risk_config.max_lot_size,
                     "max_open_positions": self.risk_config.max_open_positions,
@@ -429,6 +442,7 @@ class MT5Bridge:
             "risk_config": {
                 "demo_only": self.risk_config.demo_only,
                 "trading_mode": self.risk_config.trading_mode,
+                "training_mode": self.risk_config.training_mode,
                 "max_risk_pct": self.risk_config.max_risk_pct,
                 "max_lot_size": self.risk_config.max_lot_size,
                 "max_open_positions": self.risk_config.max_open_positions,

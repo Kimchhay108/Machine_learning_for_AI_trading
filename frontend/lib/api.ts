@@ -744,6 +744,7 @@ export interface MT5StatusResponse {
   risk_config?: {
     demo_only: boolean;
     trading_mode?: 'standard' | 'scalp';
+    training_mode?: boolean;
     max_risk_pct: number;
     max_lot_size: number;
     max_open_positions: number;
@@ -856,6 +857,7 @@ export async function disconnectMT5(): Promise<any> {
 export async function updateMT5RiskConfig(payload: {
   demo_only: boolean;
   trading_mode: 'standard' | 'scalp';
+  training_mode?: boolean;
   max_risk_pct: number;
   max_lot_size: number;
   max_open_positions: number;

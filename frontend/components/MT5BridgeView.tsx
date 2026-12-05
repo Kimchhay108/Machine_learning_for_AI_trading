@@ -64,6 +64,7 @@ export default function MT5BridgeView({
 
   // Risk Guard settings
   const [tradingMode, setTradingMode] = useState<'standard' | 'scalp'>('standard');
+  const [trainingMode, setTrainingMode] = useState<boolean>(false);
   const [maxRiskPct, setMaxRiskPct] = useState(1.0);
   const [maxLotSize, setMaxLotSize] = useState(0.05);
   const [minConfidence, setMinConfidence] = useState(0.65);
@@ -111,6 +112,7 @@ export default function MT5BridgeView({
         setMaxLotSize(s.risk_config.max_lot_size);
         setMinConfidence(s.risk_config.min_confidence);
         setDemoOnly(s.risk_config.demo_only);
+        setTrainingMode(Boolean(s.risk_config.training_mode));
       }
       if (s.auto_trader) {
         setAutoTrade(Boolean(s.auto_trader.running));
@@ -197,6 +199,7 @@ export default function MT5BridgeView({
       await updateMT5RiskConfig({
         demo_only: demoOnly,
         trading_mode: nextMode,
+        training_mode: trainingMode,
         max_risk_pct: maxRiskPct,
         max_lot_size: maxLotSize,
         max_open_positions: 2,
@@ -215,12 +218,49 @@ export default function MT5BridgeView({
     }
   };
 
+  const isDataCollectionActive = tradingMode === 'scalp' && minConfidence <= 0.50;
+
+  const handlePurposeSwitch = async (purpose: 'trade' | 'train') => {
+    const nextMode: 'standard' | 'scalp' = purpose === 'train' ? 'scalp' : tradingMode;
+    const nextConfidence = purpose === 'train' ? (minConfidence <= 0.50 ? minConfidence : 0.45) : (minConfidence > 0.50 ? minConfidence : 0.65);
+    const nextSpread = nextMode === 'scalp' ? 50 : 80;
+
+    setTradingMode(nextMode);
+    setMinConfidence(nextConfidence);
+    setProposal(null);
+    riskDirtyRef.current = false;
+
+    try {
+      await updateMT5RiskConfig({
+        demo_only: demoOnly,
+        trading_mode: nextMode,
+        training_mode: trainingMode,
+        max_risk_pct: maxRiskPct,
+        max_lot_size: maxLotSize,
+        max_open_positions: 2,
+        max_spread_points: nextSpread,
+        min_confidence: nextConfidence,
+      });
+      setActionBanner({
+        type: 'ok',
+        text:
+          purpose === 'train'
+            ? `🧠 Switched to Train AI (Active Data-Collection Scalp Mode, Min Confidence ${Math.round(nextConfidence * 100)}% ≤ 50%).`
+            : `🛡️ Switched to Trade Mode (Anti-Chop & Caution Memory ON, Min Confidence ${Math.round(nextConfidence * 100)}%).`,
+      });
+      refreshStatus();
+    } catch (e: any) {
+      setActionBanner({ type: 'err', text: e?.message || 'Failed to switch Trade / Train AI mode' });
+    }
+  };
+
   const handleSaveRisk = async () => {
     setSavingRisk(true);
     try {
       await updateMT5RiskConfig({
         demo_only: demoOnly,
         trading_mode: tradingMode,
+        training_mode: trainingMode,
         max_risk_pct: maxRiskPct,
         max_lot_size: maxLotSize,
         max_open_positions: 2,
@@ -737,6 +777,86 @@ export default function MT5BridgeView({
             >
               <Zap className="w-3.5 h-3.5" />
               <span>⚡ 1m Scalp Mode (M1 • 20s)</span>
+            </button>
+          </div>
+
+          {/* Live Trade vs Train AI Mode Toggle */}
+          <div className="grid grid-cols-2 gap-2 p-1 bg-dark-850 border border-dark-750 rounded-xl">
+            <button
+              onClick={async () => {
+                setTrainingMode(false);
+                await updateMT5RiskConfig({
+                  demo_only: demoOnly,
+                  trading_mode: tradingMode,
+                  training_mode: false,
+                  max_risk_pct: maxRiskPct,
+                  max_lot_size: maxLotSize,
+                  max_open_positions: 2,
+                  max_spread_points: tradingMode === 'scalp' ? 50 : 80,
+                  min_confidence: minConfidence,
+                });
+                setActionBanner({ type: 'ok', text: '🎯 Live Trade Mode (Strict Anti-Chop & Loss Guard) enabled.' });
+                refreshStatus();
+              }}
+              className={`py-1.5 px-3 rounded-lg text-xs font-mono font-bold transition ${
+                !trainingMode
+                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/50 shadow-sm'
+                  : 'text-gray-400 hover:text-gray-200'
+              }`}
+            >
+              🎯 Trade Mode (Strict)
+            </button>
+            <button
+              onClick={async () => {
+                setTrainingMode(true);
+                await updateMT5RiskConfig({
+                  demo_only: demoOnly,
+                  trading_mode: tradingMode,
+                  training_mode: true,
+                  max_risk_pct: maxRiskPct,
+                  max_lot_size: maxLotSize,
+                  max_open_positions: 2,
+                  max_spread_points: tradingMode === 'scalp' ? 50 : 80,
+                  min_confidence: minConfidence,
+                });
+                setActionBanner({ type: 'ok', text: '🧪 Train AI Mode (High-Frequency Data Collection) enabled.' });
+                refreshStatus();
+              }}
+              className={`py-1.5 px-3 rounded-lg text-xs font-mono font-bold transition ${
+                trainingMode
+                  ? 'bg-purple-500/25 text-purple-200 border border-purple-500/50 shadow-sm'
+                  : 'text-gray-400 hover:text-gray-200'
+              }`}
+            >
+              🧪 Train AI Mode (More Trades)
+            </button>
+          </div>
+
+          {/* Trade vs Train AI (Active Data-Collection Scalp Mode) Toggle */}
+          <div className="grid grid-cols-2 gap-2 p-1 bg-dark-850 border border-dark-750 rounded-xl">
+            <button
+              onClick={() => handlePurposeSwitch('trade')}
+              className={`py-2 px-3 rounded-lg text-xs font-mono font-bold flex items-center justify-center space-x-2 transition ${
+                !isDataCollectionActive
+                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/50 shadow-sm'
+                  : 'text-gray-400 hover:text-gray-200'
+              }`}
+              title="Trade with Anti-Chop Filter & Caution Memory (Min Confidence > 50%)"
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>🛡️ Trade Mode (Conf &gt; 50%)</span>
+            </button>
+            <button
+              onClick={() => handlePurposeSwitch('train')}
+              className={`py-2 px-3 rounded-lg text-xs font-mono font-bold flex items-center justify-center space-x-2 transition ${
+                isDataCollectionActive
+                  ? 'bg-purple-500/20 text-purple-300 border border-purple-500/50 shadow-sm'
+                  : 'text-gray-400 hover:text-gray-200'
+              }`}
+              title="Enable Active Data-Collection Scalp Mode (Min Confidence ≤ 50%) to collect AI training trades"
+            >
+              <Bot className="w-3.5 h-3.5" />
+              <span>🧠 Train AI: Data-Collection Scalp (Conf ≤ 50%)</span>
             </button>
           </div>
 

@@ -88,6 +88,7 @@ class MT5ConnectRequest(BaseModel):
 class MT5RiskConfigRequest(BaseModel):
     demo_only: bool = True
     trading_mode: str = Field(default="standard", description="'standard' or 'scalp'")
+    training_mode: bool = False
     max_risk_pct: float = Field(default=1.0, ge=0.1, le=5.0)
     max_lot_size: float = Field(default=0.10, ge=0.01, le=1.0)
     max_open_positions: int = Field(default=2, ge=1, le=5)
@@ -392,6 +393,7 @@ def update_risk_config(req: MT5RiskConfigRequest) -> Dict[str, Any]:
         mode = "standard"
     bridge.risk_config.demo_only = req.demo_only
     bridge.risk_config.trading_mode = mode
+    bridge.risk_config.training_mode = req.training_mode
     bridge.risk_config.max_risk_pct = req.max_risk_pct
     bridge.risk_config.max_lot_size = req.max_lot_size
     bridge.risk_config.max_open_positions = req.max_open_positions
@@ -770,9 +772,11 @@ async def gemini_analyze_and_trade(req: GeminiTradeRequest) -> Dict[str, Any]:
         else:
             dyn_sl = round(min(400.0, max(40.0, atr_val * 1.5)), 2)
         dyn_tp = round(dyn_sl * 1.6, disp_digits)
-        active_training = bridge.risk_config.min_confidence <= 0.50
+        active_training = bool(bridge.risk_config.training_mode)
         chop_rule = (
-            f"- Active Data-Collection Mode (Min Confidence {int(bridge.risk_config.min_confidence * 100)}%): Take valid M1 momentum, EMA pullback, RSI bounce, or liquidity sweep setups in the direction of short-term M1 flow; only return \"HOLD\" if spread ({abs(live_ask - live_bid):.{disp_digits}f}) > {max_scalp_spread:.{disp_digits}f} or price action is completely flat/dead."
+            "- Active Data-Collection Mode (Train AI): Take valid M1 momentum, EMA pullback, RSI bounce, or liquidity sweep setups in the direction of short-term M1 flow; only return \"HOLD\" if spread ({abs(live_ask - live_bid):.{disp_digits}f}) > {max_scalp_spread:.{disp_digits}f} or price action is completely flat/dead.".format(
+                live_ask=live_ask, live_bid=live_bid, disp_digits=disp_digits, max_scalp_spread=max_scalp_spread
+            )
             if active_training
             else f"- Anti-Chop Filter: If EMA Trend is CHOPPY/FLAT and Liquidity Sweep is NONE, or spread ({abs(live_ask - live_bid):.{disp_digits}f}) > {max_scalp_spread:.{disp_digits}f}, return \"HOLD\"."
         )
@@ -799,7 +803,7 @@ RULES:
     memory_prompt = get_trade_journal().build_ai_memory_prompt(
         instrument=active_inst,
         limit=8,
-        include_caution=(bridge.risk_config.min_confidence > 0.50),
+        include_caution=(not bool(bridge.risk_config.training_mode)),
     )
     memory_block = f"\n{memory_prompt}\n" if memory_prompt else ""
 
